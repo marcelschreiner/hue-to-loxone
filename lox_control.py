@@ -144,7 +144,11 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{type}/{value}", self.handle)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
-        await web.TCPSite(runner, port=port).start()
+        try:
+            await web.TCPSite(runner, port=port).start()
+        except OSError as exc:
+            raise SystemExit(f"ERROR: cannot use HTTP port {port} ({exc.strerror}). "
+                             "Another program uses it, set HTTP_PORT to a free port.") from exc
         print(f"HTTP: listening on port {port}")
 
     async def handle(self, request):
