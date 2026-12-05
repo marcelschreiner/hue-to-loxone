@@ -62,14 +62,49 @@ In the log, events are marked with `EVENT:`, polled values with `POLL:`, new com
 <br/><br/>
 
 ## Getting Started with Docker (recommended)
-1. Clone this repository and generate an API key (see step 3 below, `pip3 install aiohue` is needed for this once).
-2. Enter your settings in `docker-compose.yml` (environment variables, same names as in the [Configuration](#configuration) section).
-3. Start the container:
+A ready-made image is published at `ghcr.io/marcelschreiner/hue-to-loxone` (for `amd64` and `arm64`, e.g. Synology/QNAP NAS or Raspberry Pi). You don't need to clone or build anything.
+
+1. Generate a Philips Hue API key (see step 3 of [Getting Started without Docker](#getting-started-without-docker), you can skip this if you already have one).
+
+2. Create a folder (e.g. `/volume1/docker/hue2lox` on a Synology NAS) with this `docker-compose.yml` and enter your settings (same names as in the [Configuration](#configuration) section):
+   ```yaml
+   services:
+     hue2lox:
+       image: ghcr.io/marcelschreiner/hue-to-loxone:latest
+       container_name: hue2lox
+       restart: unless-stopped
+       network_mode: host   # UDP to the Miniserver + HTTP port for Loxone
+       environment:
+         HUE_IP: "192.168.1.123"
+         HUE_API_KEY: "abcdefghijklmnopqrstuvwxyz"
+         LOXONE_IP: "192.168.1.234"
+         LOXONE_UDP_PORT: "1234"
+         HTTP_PORT: "8080"
+   ```
+
+3. Start the container, either in the Synology Container Manager (`Project → Create`, select the folder) or on the command line:
    ```shell
-   docker compose up -d --build
+   docker compose up -d
    docker compose logs -f
    ```
-The container uses `network_mode: host`, so the UDP packets reach the Miniserver and the HTTP port is reachable directly on the host.
+
+The log shows all lights, groups and sensors with their id, followed by `HTTP: listening on port 8080`. Test the light control in a browser with `http://<host>:8080/lights/<id>/50` (dims the light to 50 %).
+
+### Updates
+New images are only published for releases (tags like `v2.0.0`) and only if pylint and the unit tests passed, plain commits never change the image. `latest` is always the newest release. To stay on a major version use e.g. `:2` instead of `:latest`.
+
+To update, pull the new image and recreate the container:
+```shell
+docker compose pull && docker compose up -d
+```
+To do this automatically, e.g. every night, create a scheduled task (Synology: `Control Panel → Task Scheduler → Create → Scheduled Task → User-defined script`, user `root`):
+```shell
+cd /volume1/docker/hue2lox && docker compose pull && docker compose up -d
+```
+The container is only restarted if there is a new image.
+
+### Building the image yourself
+To run your own changes, clone the repository, replace `image: ...` with `build: .` in `docker-compose.yml` and start it with `docker compose up -d --build`.
 
 ## Getting Started without Docker
 This guide assumes that you have git and python 3 installed on your system. If true, continue with these steps:
@@ -182,6 +217,15 @@ The answer is `200 OK` right away, the commands are sent to the bridge in the ba
 > - For scenes with many lights use groups (rooms/zones): one group command switches all lights at once, while single light commands are sent at max. `LIGHT_RATE` per second (the first 10 go out at once, then 10 per second).
 > - Set the power-on behavior of the lights in the Hue app to "last state" (`Settings → Lights → Power-on behavior`). After a power cut the light then comes back as before instead of bright white. The script also re-sends the wanted value as soon as the light is reachable again.
 > - The wanted values are only kept in memory. After restarting the script they are known again with the next repetition of the Loxone commands, except "off" (Loxone does not repeat 0): those lights are only corrected with the next change in Loxone.
+<br/><br/>
+
+## Publishing a Release (maintainer)
+1. Merge everything into `main`.
+2. Create a tag, e.g. `git tag v2.0.0 && git push origin v2.0.0` (or a release on GitHub).
+3. The workflow `Docker image` runs the checks and publishes `2.0.0`, `2.0`, `2` and `latest`.
+
+> [!NOTE]
+> After the very first publish, the package on GitHub is private. Set it to public once (`Packages → hue-to-loxone → Package settings → Change visibility`), otherwise `docker compose pull` needs a login.
 <br/><br/>
 
 ## License

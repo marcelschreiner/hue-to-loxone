@@ -1,6 +1,9 @@
 name: Pylint
 
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_call:  # reused by docker.yml before publishing an image
 
 jobs:
   build:

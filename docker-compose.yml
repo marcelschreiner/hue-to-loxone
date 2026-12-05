@@ -1,6 +1,8 @@
 services:
   hue2lox:
-    build: .
+    image: ghcr.io/marcelschreiner/hue-to-loxone:latest
+    # To build the image from this repository instead, replace "image:" with:
+    # build: .
     container_name: hue2lox
     restart: unless-stopped
     # host network: UDP to the Miniserver and HTTP port 8080 without NAT
