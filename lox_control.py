@@ -1,0 +1,315 @@
+"""Control Hue lights from Loxone: HTTP endpoint, wanted-state memory and a
+rate limited, coalescing send queue towards the Hue bridge (API v2).
+
+Loxone sends e.g. GET /lights/14/50 or GET /groups/3/rgb/100050000.
+"""
+
+import asyncio
+import time
+from dataclasses import dataclass
+
+from aiohttp import web  # pylint: disable=import-error
+from aiohue.v2.controllers.events import EventType  # pylint: disable=import-error
+from aiohue.v2.models.resource import ResourceTypes  # pylint: disable=import-error
+from aiohue.v2.models.zigbee_connectivity import (  # pylint: disable=import-error
+    ConnectivityServiceStatus)
+
+from lox_decode import Capabilities, Target, adapt, decode, matches, to_payload
+
+
+def light_caps(light) -> Capabilities:
+    """Read the capabilities of an aiohue Light."""
+    gamut = None
+    if light.color is not None and light.color.gamut is not None:
+        points = (light.color.gamut.red, light.color.gamut.green, light.color.gamut.blue)
+        gamut = tuple((p.x, p.y) for p in points)
+    schema = light.color_temperature.mirek_schema if light.color_temperature else None
+    return Capabilities(
+        dimming=light.dimming is not None,
+        color_temperature=light.color_temperature is not None,
+        color=light.color is not None,
+        mirek_min=schema.mirek_minimum if schema else 153,
+        mirek_max=schema.mirek_maximum if schema else 500,
+        min_dim_level=(light.dimming.min_dim_level or 0.0) if light.dimming else 0.0,
+        gamut=gamut,
+    )
+
+
+def group_caps(lights) -> Capabilities:
+    """Union of the capabilities of all lights of a group."""
+    caps = [light_caps(light) for light in lights]
+    if not caps:
+        return Capabilities()
+    ct_caps = [c for c in caps if c.color_temperature] or caps
+    return Capabilities(
+        dimming=any(c.dimming for c in caps),
+        color_temperature=any(c.color_temperature for c in caps),
+        color=any(c.color for c in caps),
+        mirek_min=min(c.mirek_min for c in ct_caps),
+        mirek_max=max(c.mirek_max for c in ct_caps),
+    )
+
+
+def light_state(light) -> Target:
+    """Current state of an aiohue Light as Target."""
+    mirek = None
+    if light.color_temperature is not None and light.color_temperature.mirek_valid:
+        mirek = light.color_temperature.mirek
+    xy = None
+    if light.color is not None:
+        xy = (light.color.xy.x, light.color.xy.y)
+    brightness = light.dimming.brightness if light.dimming else None
+    return Target(on=light.is_on, brightness=brightness, mirek=mirek, xy=xy)
+
+
+def parse_value(raw: str) -> int:
+    """Loxone may send '50' or '50.000'."""
+    try:
+        return round(float(raw))
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"'{raw}' is not a number") from exc
+
+
+class RateLimiter:  # pylint: disable=too-few-public-methods
+    """Token bucket: `rate` commands per second with bursts of up to `rate`."""
+
+    def __init__(self, rate: float):
+        self.rate = max(rate, 0.01)
+        self.capacity = max(1.0, self.rate)
+        self.tokens = self.capacity
+        self.updated = time.monotonic()
+
+    async def acquire(self):
+        """Wait until a command may be sent."""
+        while True:
+            now = time.monotonic()
+            self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.rate)
+            self.updated = now
+            if self.tokens >= 1:
+                self.tokens -= 1
+                return
+            await asyncio.sleep((1 - self.tokens) / self.rate)
+
+
+class SendQueue:
+    """Ordered set of resource paths. A path waits only once (coalescing): the
+    value sent is always the newest wanted value at the time of sending."""
+
+    def __init__(self):
+        self._pending = {}  # path -> force
+        self._event = asyncio.Event()
+
+    def put(self, path: str, force: bool = False):
+        """Queue a path (keeps its position if already queued)."""
+        self._pending[path] = self._pending.get(path, False) or force
+        self._event.set()
+
+    async def get(self) -> tuple[str, bool]:
+        """Wait for and return the oldest queued (path, force)."""
+        while not self._pending:
+            self._event.clear()
+            await self._event.wait()
+        path = next(iter(self._pending))
+        return path, self._pending.pop(path)
+
+
+@dataclass
+class Wanted:
+    """Last value Loxone wants for a light or group."""
+
+    target: Target
+    value: int
+    changed: float  # time.monotonic() of the last change
+
+
+class LoxControl:  # pylint: disable=too-many-instance-attributes
+    """Receives commands from Loxone and keeps the Hue lights in sync."""
+
+    def __init__(self, transition_ms=1000, light_rate=10.0, group_rate=1.0,
+                 resync_interval=60):
+        self.transition_ms = transition_ms
+        self.resync_interval = resync_interval
+        self.bridge = None
+        self.wanted: dict[str, Wanted] = {}  # "/lights/14" -> Wanted
+        self.queues = {"lights": SendQueue(), "groups": SendQueue()}
+        self.limiters = {"lights": RateLimiter(light_rate), "groups": RateLimiter(group_rate)}
+        self._tasks = []
+        self._unsubscribe = None
+
+    # ---------------------------------------------------------------- HTTP --
+    async def start_http(self, port: int):
+        """Start the HTTP server (runs independently of the bridge connection)."""
+        app = web.Application()
+        app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{value}", self.handle)
+        app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{type}/{value}", self.handle)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, port=port).start()
+        print(f"HTTP: listening on port {port}")
+
+    async def handle(self, request):
+        """Answer at once, sending happens in the background."""
+        info = request.match_info
+        path = f"/{info['kind']}/{info['id']}"
+        try:
+            value = parse_value(info["value"])
+            target = decode(value, info.get("type"))
+        except ValueError as exc:
+            print(f"WARN: {request.path}: {exc}")
+            return web.Response(status=400, text=f"{exc}\n")
+        if self.bridge is not None and self.resolve(path) is None:
+            print(f"WARN: {request.path}: unknown light/group {path}")
+            return web.Response(status=404, text=f"unknown {path}\n")
+
+        old = self.wanted.get(path)
+        if old is None or old.target != target:
+            self.wanted[path] = Wanted(target, value, time.monotonic())
+            print(f"CMD: {path} = {value}")
+        self.queues[info["kind"]].put(path)
+        return web.Response(text="OK\n")
+
+    # ------------------------------------------------------ bridge binding --
+    def attach(self, bridge):
+        """Start working with a (re)connected bridge and re-apply all wanted values."""
+        self.bridge = bridge
+        self._unsubscribe = bridge.sensors.zigbee_connectivity.subscribe(
+            self._on_connectivity, event_filter=EventType.RESOURCE_UPDATED)
+        self._tasks = [asyncio.create_task(self._worker(kind)) for kind in self.queues]
+        if self.resync_interval > 0:
+            self._tasks.append(asyncio.create_task(self._resync_loop()))
+        self.queue_all()
+
+    def detach(self):
+        """Stop working with the bridge (connection lost)."""
+        if self._unsubscribe:
+            self._unsubscribe()
+            self._unsubscribe = None
+        for task in self._tasks:
+            task.cancel()
+        self._tasks = []
+        self.bridge = None
+
+    def queue_all(self):
+        """Queue every wanted value, the worker skips lights already in that state."""
+        for path in self.wanted:
+            self.queues[path.split("/")[1]].put(path)
+
+    async def _resync_loop(self):
+        while True:
+            await asyncio.sleep(self.resync_interval)
+            self.queue_all()
+
+    def _on_connectivity(self, _event_type, item):
+        """A light came back (power restored): send its wanted value right away."""
+        if item.status != ConnectivityServiceStatus.CONNECTED:
+            return
+        for light in self.bridge.lights:
+            if light.owner.rid == item.owner.rid and light.id_v1:
+                if self._owner_of(light):
+                    print(f"SYNC: {light.id_v1} is reachable again")
+                    self.queues["lights"].put(light.id_v1, force=True)
+
+    # ------------------------------------------------------------ resolving --
+    def resolve(self, path: str):
+        """'/lights/14' -> ('light', id), '/groups/3' -> ('grouped_light', id)"""
+        if path.startswith("/lights/"):
+            light = self.bridge.lights.get_by_v1_id(path)
+            return ("light", light.id) if light else None
+        groups = self.bridge.groups
+        grouped = groups.grouped_light.get_by_v1_id(path)
+        if grouped is None:
+            for controller in (groups.room, groups.zone):
+                zone = controller.get_by_v1_id(path)
+                if zone is not None and zone.grouped_light:
+                    grouped = groups.grouped_light.get(zone.grouped_light)
+                    break
+        return ("grouped_light", grouped.id) if grouped else None
+
+    def group_lights(self, grouped_id: str) -> list:
+        """Lights of a grouped_light (all lights for group 0 / bridge home)."""
+        grouped = self.bridge.groups.grouped_light.get(grouped_id)
+        if grouped is not None and grouped.owner.rtype == ResourceTypes.BRIDGE_HOME:
+            return list(self.bridge.lights)
+        return self.bridge.groups.grouped_light.get_lights(grouped_id)
+
+    def _owner_of(self, light) -> str | None:
+        """Path whose wanted value applies to the light: the light itself or one
+        of its groups, whichever was changed last."""
+        best, best_time = None, -1.0
+        if light.id_v1 in self.wanted:
+            best, best_time = light.id_v1, self.wanted[light.id_v1].changed
+        for path, wanted in self.wanted.items():
+            if not path.startswith("/groups/") or wanted.changed <= best_time:
+                continue
+            resolved = self.resolve(path)
+            if resolved and any(m.id == light.id for m in self.group_lights(resolved[1])):
+                best, best_time = path, wanted.changed
+        return best
+
+    # -------------------------------------------------------------- sending --
+    async def _worker(self, kind: str):
+        queue, limiter = self.queues[kind], self.limiters[kind]
+        while True:
+            path, force = await queue.get()
+            try:
+                await self._process(path, force, limiter)
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                print(f"ERROR: sending {path} failed: {exc!r}")
+
+    def _plan(self, path: str, force: bool):
+        """Return (resource type, id, target) to send, or None if nothing to do."""
+        resolved = self.resolve(path)
+        if resolved is None:
+            print(f"WARN: unknown light/group {path}")
+            return None
+        rtype, rid = resolved
+        if rtype == "light":
+            light = self.bridge.lights.get(rid)
+            owner = self._owner_of(light)
+            if owner is None or (owner != path and not force):
+                return None  # a newer group command is responsible for this light
+            target = adapt(self.wanted[owner].target, light_caps(light))
+            if not force and matches(target, light_state(light)):
+                return None
+            return rtype, rid, target
+
+        members = self.group_lights(rid)
+        target = adapt(self.wanted[path].target, group_caps(members))
+        in_sync = all(
+            matches(adapt(target, light_caps(m), convert=False), light_state(m))
+            for m in members if self._owner_of(m) == path)
+        return None if in_sync and not force else (rtype, rid, target)
+
+    async def _process(self, path: str, force: bool, limiter: RateLimiter):
+        if self.bridge is None:
+            return  # attach() queues everything again after reconnecting
+        if path.startswith("/groups/") and path not in self.wanted:
+            return
+        plan = self._plan(path, force)
+        if plan is None:
+            return
+        rtype, rid, target = plan
+        await limiter.acquire()
+        payload = to_payload(target, self.transition_ms)
+        await self.bridge.request("put", f"clip/v2/resource/{rtype}/{rid}", json=payload)
+        print(f"SEND: {path} {payload}")
+
+
+def describe_resources(bridge) -> dict[str, tuple[str, str]]:
+    """v1 path -> (name, capabilities) of all lights and groups."""
+    result = {}
+    for light in bridge.lights:
+        if light.id_v1:
+            result[light.id_v1] = (light.metadata.name, light_caps(light).describe())
+    controller = bridge.groups.grouped_light
+    for grouped in controller:
+        if not grouped.id_v1:
+            continue
+        if grouped.owner.rtype == ResourceTypes.BRIDGE_HOME:
+            name, lights = "All lights", list(bridge.lights)
+        else:
+            zone = controller.get_zone(grouped.id)
+            name = zone.metadata.name if zone else grouped.id_v1
+            lights = controller.get_lights(grouped.id)
+        result[grouped.id_v1] = (name, group_caps(lights).describe())
+    return result

@@ -6,16 +6,21 @@
 ![Pylint](https://github.com/marcelschreiner/hue-to-loxone/actions/workflows/pylint.yml/badge.svg)
 
 # Philips Hue to Loxone Bridge
-This python script allows you to integrate your Philips Hue smart lighting system with your Loxone system. By running this script, events in the Hue system are forwarded to the Loxone Miniserver in the form of UDP packets. The signal-flow is like this:
+This python script allows you to integrate your Philips Hue smart lighting system with your Loxone system, in both directions:
+- **Hue → Loxone:** Events in the Hue system (buttons, motion, light level, ...) are forwarded to the Loxone Miniserver as UDP packets.
+- **Loxone → Hue:** The Miniserver controls Hue lights and groups with simple HTTP commands (virtual outputs). The script translates them to the Hue API v2.
+
 ```mermaid
 graph LR
     A[Hue Accessory] --> B[Hue Bridge]
-    B --> C[✨Philips Hue to Loxone Bridge✨]
-    C --> D[Loxone Miniserver]
+    B -- events --> C[✨Philips Hue to Loxone Bridge✨]
+    C -- UDP --> D[Loxone Miniserver]
+    D -- HTTP --> C
+    C -- light commands --> B
 ```
 
 > [!NOTE]
-> This Python script only sends events from the Hue bridge to the Loxone Miniserver. If you want to control your Hue lights from the Miniserver, have a look at [this PicoC script](https://github.com/marcelschreiner/loxone-hue-picoc) that can run on the Miniserver.
+> The control part replaces the [PicoC script](https://github.com/marcelschreiner/loxone-hue-picoc). It has no limit on the number of lights (PicoC: 13 inputs per block, max. 8 blocks), uses the Hue API v2 and keeps the lights in sync with Loxone. The value formats are the same, so the Loxone outputs need no changes.
 
 <br/>
 
@@ -24,6 +29,11 @@ graph LR
 - **Motion polling:** All motion sensors are additionally polled every minute. If an event ever gets lost, the state in Loxone is corrected within a minute.
 - **Auto reconnect:** If the Hue bridge is unreachable (e.g. after a reboot or a network outage), the script keeps retrying instead of crashing.
 - **Less traffic:** Light and group states can be turned off, so the Miniserver only receives sensor data and button presses.
+- **Light control from Loxone:** RGB, tunable white (Lumitech), dimming and on/off for any number of lights and groups (rooms, zones, "All lights").
+- **Adapts to the light:** RGB on a white ambiance light becomes the matching color temperature, on a white light only the brightness is used.
+- **Bridge friendly:** Commands are rate limited (Hue guideline: ~10 light commands/s, ~1 group command/s) and coalesced (only the newest value per light is sent). Nothing is sent if the light already is in the wanted state, so repeated Loxone commands cause no load.
+- **Stays in sync:** The last value Loxone wanted is kept in memory. A light that becomes reachable again (e.g. after a power cut) gets its value right away, and every minute all lights are compared with the wanted values (see `RESYNC_INTERVAL`).
+- **Docker ready:** `Dockerfile` and `docker-compose.yml` included, all settings can be given as environment variables.
 <br/>
 
 ## Supported Event Types
@@ -41,10 +51,27 @@ The bridge is designed to parse the following events. (If you are missing an eve
 
 Each event is sent to the Loxone Miniserver as a UDP packet in the format `{EVENT_PREFIX}/{item_type}/{item_id}/{item_state}` (default prefix: `hue_event`). Every Hue item has a unique id. If an item can have multiple different event types, then a unique id for every event type is generated.
 
-To make it easier for you to assign the id to a specific item, the python script prints all names and id's during startup (and refreshes them every hour). In the log, events are marked with `EVENT:` and polled values with `POLL:`.
+To make it easier for you to assign the id to a specific item, the python script prints all names and id's during startup (and refreshes them every hour). Lights and groups also show what they can do (`rgb+tunable`, `rgb`, `tunable`, `dim`, `onoff`):
+```
+groups/3: Wohnzimmer  [rgb+tunable]
+lights/14: Wohnzimmer Decke  [rgb+tunable]
+lights/15: Wohnzimmer Stehlampe  [tunable]
+sensors/34: Flur Sensor (motion)
+```
+In the log, events are marked with `EVENT:`, polled values with `POLL:`, new commands from Loxone with `CMD:` and commands sent to the bridge with `SEND:`.
 <br/><br/>
 
-## Getting Started
+## Getting Started with Docker (recommended)
+1. Clone this repository and generate an API key (see step 3 below, `pip3 install aiohue` is needed for this once).
+2. Enter your settings in `docker-compose.yml` (environment variables, same names as in the [Configuration](#configuration) section).
+3. Start the container:
+   ```shell
+   docker compose up -d --build
+   docker compose logs -f
+   ```
+The container uses `network_mode: host`, so the UDP packets reach the Miniserver and the HTTP port is reachable directly on the host.
+
+## Getting Started without Docker
 This guide assumes that you have git and python 3 installed on your system. If true, continue with these steps:
 
 1. Clone this repository.
@@ -54,7 +81,6 @@ This guide assumes that you have git and python 3 installed on your system. If t
 
 2. Install the required dependencies (python libraries) with pip. `pip3` is traditionally used on Raspberry Pis to install libraries for Python 3, other systems may use `pip`.
    ```shell
-   pip3 install requests
    pip3 install aiohue
    ```
 
@@ -82,7 +108,7 @@ This guide assumes that you have git and python 3 installed on your system. If t
    ```
 
 ## Configuration
-Open the script and modify the following variables to match your setup:
+Open the script and modify the following variables to match your setup. Every variable can also be set as environment variable with the same name (e.g. in `docker-compose.yml`), which takes precedence:
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -94,6 +120,11 @@ Open the script and modify the following variables to match your setup:
 | `SENSORS_AND_BUTTONS_ONLY` | `True` | If `True`, only sensor data and button presses are sent. Set to `False` to also send light and group states. |
 | `RETRY_DELAY` | `30` | Seconds to wait before reconnecting if the Hue bridge is unreachable. |
 | `MOTION_POLL_INTERVAL` | `60` | Seconds between polling all motion sensors. |
+| `HTTP_PORT` | `8080` | Port of the HTTP server for commands from Loxone. `0` turns light control off. |
+| `TRANSITION_MS` | `1000` | Transition time of light commands in milliseconds (same as `transitiontime 10` of the PicoC script). |
+| `LIGHT_RATE` | `10` | Max. light commands per second sent to the bridge. |
+| `GROUP_RATE` | `1` | Max. group commands per second sent to the bridge. |
+| `RESYNC_INTERVAL` | `60` | Seconds between comparing all lights with the values wanted by Loxone and correcting differences (e.g. a light switched in the Hue app or a lost command). `0` turns it off, then changes in the Hue app stay until Loxone sends a new value. |
 
 > [!TIP]
 > Leave `SENSORS_AND_BUTTONS_ONLY` on `True` unless you need light states in Loxone. Every brightness or color change of a light triggers an event for the light, each of its groups and "All lights", which can result in a lot of UDP packets.
@@ -110,6 +141,47 @@ To integrate the Philips Hue events with your Loxone Miniserver, you need to con
 3. Right-click on the `Virtual Inputs` and select `Add Virtual UDP Input`.
 
 4. In the properties of the newly created Virtual UDP Input, set the `UDP Command` to for example `hue_event/sensors/42/\v`.
+<br/><br/>
+
+## Controlling Hue Lights from Loxone
+### HTTP commands
+The script listens on `HTTP_PORT` (default `8080`) for GET requests:
+
+| Command | Description |
+| --- | --- |
+| `/lights/{id}/{value}` | Set a light. `{id}` is the id from the startup list (same as in the UDP events). |
+| `/groups/{id}/{value}` | Set a room, zone or `0` = all lights. |
+| `/lights/{id}/{type}/{value}` | Same with explicit value type `rgb`, `tunable`, `dim` or `onoff` (also for groups). |
+
+The value is the value of the Loxone "Lichtsteuerung" output:
+
+| Value | Meaning |
+| --- | --- |
+| `0` | Off |
+| `1` - `100` | Dim to 1-100 % |
+| `BBBGGGRRR` | RGB, every channel 0-100. Example: `100050000` = blue 100 %, green 50 %. Brightness = largest channel. |
+| `2BBBKKKK` (≥ `200000000`) | Tunable white (Lumitech): brightness 0-100 and color temperature 2700-6500 K. Example: `200802700` = 80 %, 2700 K. |
+
+> [!IMPORTANT]
+> Values 1-100 can mean "dim" or "pure red" (`000000050` = red 50 %). Without a type in the URL they are treated as dimming. For RGB outputs use `/lights/{id}/rgb/<v>`, then the value is always a color (tunable values are accepted there too).
+
+The answer is `200 OK` right away, the commands are sent to the bridge in the background. Invalid values return `400`, unknown ids `404` (and a `WARN:` line in the log).
+
+### Setting up Loxone Config
+1. In the `Periphery` tree, right-click `Virtual Outputs` and select `Add Virtual Output`.
+2. Set the `Address` to `http://<host>:8080` (`<host>` = IP of the computer running this script).
+3. Add a `Virtual Output Command` for every light or group:
+   - `Command for ON`: `/lights/14/<v>` (for RGB outputs `/lights/14/rgb/<v>`, for Lumitech outputs `/lights/14/tunable/<v>`)
+   - `Command for OFF`: `/lights/14/0`
+   - `HTTP method`: `GET`
+   - Uncheck `Use as digital output`, so the value `<v>` is sent.
+   - Set `Repetition` (e.g. `60` seconds). Loxone only repeats the `Command for ON`, not the value 0. This is fine: the script remembers the last value (also "off") and keeps the light in sync.
+4. Connect the virtual output command to the output (`AQ1`, `AQ2`, ...) of your lighting controller.
+
+> [!TIP]
+> - For scenes with many lights use groups (rooms/zones): one group command switches all lights at once, while single light commands are sent at max. `LIGHT_RATE` per second (the first 10 go out at once, then 10 per second).
+> - Set the power-on behavior of the lights in the Hue app to "last state" (`Settings → Lights → Power-on behavior`). After a power cut the light then comes back as before instead of bright white. The script also re-sends the wanted value as soon as the light is reachable again.
+> - The wanted values are only kept in memory. After restarting the script they are known again with the next repetition of the Loxone commands, except "off" (Loxone does not repeat 0): those lights are only corrected with the next change in Loxone.
 <br/><br/>
 
 ## License

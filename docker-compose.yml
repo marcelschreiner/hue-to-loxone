@@ -1,0 +1,22 @@
+services:
+  hue2lox:
+    build: .
+    container_name: hue2lox
+    restart: unless-stopped
+    # host network: UDP to the Miniserver and HTTP port 8080 without NAT
+    network_mode: host
+    environment:
+      HUE_IP: "192.168.1.123"
+      HUE_API_KEY: "abcdefghijklmnopqrstuvwxyz"
+      LOXONE_IP: "192.168.1.234"
+      LOXONE_UDP_PORT: "1234"
+      HTTP_PORT: "8080"
+      # Optional, defaults shown:
+      # EVENT_PREFIX: "hue_event"
+      # SENSORS_AND_BUTTONS_ONLY: "true"
+      # TRANSITION_MS: "1000"
+      # LIGHT_RATE: "10"
+      # GROUP_RATE: "1"
+      # RESYNC_INTERVAL: "60"
+      # MOTION_POLL_INTERVAL: "60"
+      # RETRY_DELAY: "30"
