@@ -6,6 +6,7 @@ Loxone sends e.g. GET /lights/14/50 or GET /groups/3/rgb/100050000.
 
 import asyncio
 import time
+from xml.sax.saxutils import quoteattr
 from dataclasses import dataclass
 
 from aiohttp import web  # pylint: disable=import-error
@@ -142,6 +143,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         app = web.Application()
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{value}", self.handle)
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{type}/{value}", self.handle)
+        app.router.add_get("/loxone-template.xml", self.handle_template)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         try:
@@ -171,6 +173,15 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
             print(f"CMD: {path} = {value}")
         self.queues[info["kind"]].put(path)
         return web.Response(text="OK\n")
+
+    async def handle_template(self, request):
+        """Loxone Config template (virtual output) with all lights and groups."""
+        if self.bridge is None:
+            return web.Response(status=503, text="not connected to the Hue bridge\n")
+        xml = build_template(f"http://{request.host}", describe_resources(self.bridge))
+        return web.Response(
+            text=xml, content_type="application/xml",
+            headers={"Content-Disposition": 'attachment; filename="VO_Hue2Lox.xml"'})
 
     # ------------------------------------------------------ bridge binding --
     def attach(self, bridge):
@@ -317,3 +328,32 @@ def describe_resources(bridge) -> dict[str, tuple[str, str]]:
             lights = controller.get_lights(grouped.id)
         result[grouped.id_v1] = (name, group_caps(lights).describe())
     return result
+
+
+def sort_key(path: str):
+    """'/groups/2' < '/groups/10' < '/lights/1'"""
+    kind, _, number = path.strip("/").partition("/")
+    return (kind, int(number) if number.isdigit() else 0)
+
+
+def build_template(address: str, resources: dict[str, tuple[str, str]]) -> str:
+    """XML template for Loxone Config (Virtual Output with one command per
+    light/group). Lights that can do color or color temperature get the
+    typed form /rgb/<v> (accepts RGB and Lumitech values), others /<v>."""
+    lines = ['<?xml version="1.0" encoding="utf-8"?>',
+             f'<VirtualOut Title="Hue2Lox" Comment="Hue lights via hue2lox" '
+             f'Address={quoteattr(address)} CmdInit="" CloseAfterSend="true" CmdSep="">',
+             '\t<Info templateType="3" minVersion="16011106"/>']
+    for path in sorted(resources, key=sort_key):
+        name, caps = resources[path]
+        color = "rgb" in caps or "tunable" in caps
+        title = f"{name} ({path.strip('/')})" if path.startswith("/lights/") else \
+            f"Gruppe {name} ({path.strip('/')})"
+        cmd_on = f"{path}/rgb/<v>" if color else f"{path}/<v>"
+        lines.append(
+            f'\t<VirtualOutCmd Title={quoteattr(title)} Comment={quoteattr(caps)} '
+            f'CmdOnMethod="GET" CmdOn={quoteattr(cmd_on)} CmdOnHTTP="" CmdOnPost="" '
+            f'CmdOffMethod="GET" CmdOff={quoteattr(path + "/0")} CmdOffHTTP="" CmdOffPost="" '
+            f'Analog="true" Repeat="60" RepeatRate="0"/>')
+    lines.append("</VirtualOut>")
+    return "\n".join(lines) + "\n"

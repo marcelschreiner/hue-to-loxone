@@ -8,7 +8,7 @@ import socket
 import traceback
 from aiohue import HueBridgeV2  # pylint: disable=import-error
 
-from lox_control import LoxControl, describe_resources
+from lox_control import LoxControl, describe_resources, sort_key
 
 # Every setting can also be given as environment variable (e.g. in Docker)
 
@@ -120,28 +120,25 @@ async def poll_motion(bridge):
             send_to_loxone(sensor["id_v1"], int(sensor["motion"]["motion"]), "POLL")
 
 
-def _sort_key(path):
-    """Sort '/lights/2' before '/lights/10'"""
-    kind, _, number = path.strip("/").partition("/")
-    return (kind, int(number) if number.isdigit() else 0)
-
-
 def get_names(bridge):
     """Get and print the names of the lights, groups and sensors (Hue API v2).
     Lights and groups also show what they can do (rgb, tunable, dim, onoff)."""
-    found = {}
-    for path, (name, caps) in describe_resources(bridge).items():
-        found[path] = (name, caps)
+    found = dict(describe_resources(bridge))
+    # Several sensor types can share one v1 id (e.g. motion + battery)
+    sensors = {}
     for sensor in bridge.sensors:
         path = getattr(sensor, "id_v1", None)
         if not path or path in found:
             continue
         device = bridge.sensors.get_device(sensor.id)
-        name = device.metadata.name if device else sensor.id
-        found[path] = (f"{name} ({sensor.type.value})", "")
+        name, types = sensors.setdefault(
+            path, (device.metadata.name if device else sensor.id, []))
+        types.append(sensor.type.value)
+    for path, (name, types) in sensors.items():
+        found[path] = (f"{name} ({', '.join(sorted(types))})", "")
 
     names.clear()
-    for path in sorted(found, key=_sort_key):
+    for path in sorted(found, key=sort_key):
         name, caps = found[path]
         names[path] = name
         print(f"{path.lstrip('/')}: {name}" + (f"  [{caps}]" if caps else ""))

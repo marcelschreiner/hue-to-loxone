@@ -203,6 +203,10 @@ The value is the value of the Loxone "Lichtsteuerung" output:
 The answer is `200 OK` right away, the commands are sent to the bridge in the background. Invalid values return `400`, unknown ids `404` (and a `WARN:` line in the log).
 
 ### Setting up Loxone Config
+> [!TIP]
+> **Fast way for many lights:** open `http://<host>:8080/loxone-template.xml` in a browser on the computer running Loxone Config. It downloads `VO_Hue2Lox.xml`, a virtual output template with one command for every light and group of your bridge (address, URLs, GET, analog and repetition already set). Import it in Loxone Config (`Periphery → Virtual Outputs`, then `Import Template` in the ribbon) and connect the commands to your lighting controllers. Lights with color or color temperature get `/rgb/<v>` (works for RGB and Lumitech outputs), others `/<v>`. If a color light is connected to a **dimmer** output, remove `rgb/` from its command. Please check the settings of one command after the first import.
+
+Manual setup:
 1. In the `Periphery` tree, right-click `Virtual Outputs` and select `Add Virtual Output`.
 2. Set the `Address` to `http://<host>:8080` (`<host>` = IP of the computer running this script).
 3. Add a `Virtual Output Command` for every light or group:
