@@ -225,7 +225,9 @@ The answer is `200 OK` right away, the commands are sent to the bridge in the ba
 3. The workflow `Docker image` runs the checks and publishes `2.0.0`, `2.0`, `2` and `latest`.
 
 > [!NOTE]
-> After the very first publish, the package on GitHub is private. Set it to public once (`Packages → hue-to-loxone → Package settings → Change visibility`), otherwise `docker compose pull` needs a login.
+> The package inherits the public visibility of this repository. If `docker compose pull` ever asks for a login, check the visibility under `Packages → hue-to-loxone → Package settings`.
+>
+> Every push to a branch other than `main` also publishes a test image tagged with the branch name (e.g. `:feature-bidirectional-control`), never `latest`.
 <br/><br/>
 
 ## License
