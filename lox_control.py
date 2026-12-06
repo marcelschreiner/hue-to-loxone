@@ -339,7 +339,9 @@ def sort_key(path: str):
 def build_template(address: str, resources: dict[str, tuple[str, str]]) -> str:
     """XML template for Loxone Config (Virtual Output with one command per
     light/group). Lights that can do color or color temperature get the
-    typed form /rgb/<v> (accepts RGB and Lumitech values), others /<v>."""
+    typed form /rgb/<v> (accepts RGB and Lumitech values), dimmable ones /<v>.
+    On/off devices (e.g. smart plugs) get a fixed /1, so the command works
+    with "Als Digitalausgang verwenden" switched on or off."""
     lines = ['<?xml version="1.0" encoding="utf-8"?>',
              f'<VirtualOut Title="Hue2Lox" Comment="Hue lights via hue2lox" '
              f'Address={quoteattr(address)} CmdInit="" CloseAfterSend="true" CmdSep="">',
@@ -349,11 +351,16 @@ def build_template(address: str, resources: dict[str, tuple[str, str]]) -> str:
         color = "rgb" in caps or "tunable" in caps
         title = f"{name} ({path.strip('/')})" if path.startswith("/lights/") else \
             f"Gruppe {name} ({path.strip('/')})"
-        cmd_on = f"{path}/rgb/<v>" if color else f"{path}/<v>"
+        if color:
+            cmd_on = f"{path}/rgb/<v>"
+        elif caps == "onoff":
+            cmd_on = f"{path}/1"
+        else:
+            cmd_on = f"{path}/<v>"
         lines.append(
             f'\t<VirtualOutCmd Title={quoteattr(title)} Comment={quoteattr(caps)} '
             f'CmdOnMethod="GET" CmdOn={quoteattr(cmd_on)} CmdOnHTTP="" CmdOnPost="" '
             f'CmdOffMethod="GET" CmdOff={quoteattr(path + "/0")} CmdOffHTTP="" CmdOffPost="" '
-            f'Analog="true" Repeat="60" RepeatRate="0"/>')
+            f'Analog="{str(caps != "onoff").lower()}" Repeat="60" RepeatRate="0"/>')
     lines.append("</VirtualOut>")
     return "\n".join(lines) + "\n"

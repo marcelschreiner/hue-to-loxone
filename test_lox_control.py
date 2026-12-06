@@ -34,7 +34,11 @@ class TestTemplate(unittest.TestCase):
         self.assertEqual(self.cmds["/lights/14/0"].get("CmdOn"), "/lights/14/rgb/<v>")
         self.assertEqual(self.cmds["/lights/61/0"].get("CmdOn"), "/lights/61/rgb/<v>")
         self.assertEqual(self.cmds["/lights/2/0"].get("CmdOn"), "/lights/2/<v>")
-        self.assertEqual(self.cmds["/lights/24/0"].get("CmdOn"), "/lights/24/<v>")
+
+    def test_onoff_is_digital_with_fixed_value(self):
+        cmd = self.cmds["/lights/24/0"]
+        self.assertEqual(cmd.get("CmdOn"), "/lights/24/1")
+        self.assertEqual(cmd.get("Analog"), "false")
 
     def test_analog_get_and_names_escaped(self):
         cmd = self.cmds["/lights/2/0"]
