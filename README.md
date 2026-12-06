@@ -202,22 +202,25 @@ The value is the value of the Loxone "Lichtsteuerung" output:
 > [!IMPORTANT]
 > Values 1-100 can mean "dim" or "pure red" (`000000050` = red 50 %). Without a type in the URL they are treated as dimming. For RGB outputs use `/lights/{id}/rgb/<v>`, then the value is always a color (tunable values are accepted there too).
 
+> [!IMPORTANT]
+> **Use the output type `Lumitech` for every light with color or color temperature, not `RGB`.** A Lumitech output sends colors as RGB (`BBBGGGRRR`) and white as color temperature in Kelvin (`2BBBKKKK`), the light then shows a real white. An `RGB` output also sends white as an RGB mix, which the light can only show as a tinted white (cold white looks pinkish, warm white orange). Use `/lights/{id}/rgb/<v>` for Lumitech outputs, it accepts both formats (`/tunable/<v>` would reject the colors). For lights that only dim use the dimmer output type and `/lights/{id}/<v>`.
+
 The answer is `200 OK` right away, the commands are sent to the bridge in the background. Invalid values return `400`, unknown ids `404` (and a `WARN:` line in the log).
 
 ### Setting up Loxone Config
 > [!TIP]
-> **Fast way for many lights:** open `http://<host>:8080/loxone-template.xml` in a browser on the computer running Loxone Config. It downloads `VO_Hue2Lox.xml`, a virtual output template with one command for every light and group of your bridge (address, URLs, GET, analog and repetition already set). Import it in Loxone Config (`Periphery → Virtual Outputs`, then `Import Template` in the ribbon) and connect the commands to your lighting controllers. Lights with color or color temperature get `/rgb/<v>` (works for RGB and Lumitech outputs), others `/<v>`. If a color light is connected to a **dimmer** output, remove `rgb/` from its command. Please check the settings of one command after the first import.
+> **Fast way for many lights:** open `http://<host>:8080/loxone-template.xml` in a browser on the computer running Loxone Config. It downloads `VO_Hue2Lox.xml`, a virtual output template with one command for every light and group of your bridge (address, URLs, GET, analog and repetition already set). Import it in Loxone Config (`Periphery → Virtual Outputs`, then `Import Template` in the ribbon) and connect the commands to your lighting controllers. Lights with color or color temperature get `/rgb/<v>` (for Lumitech outputs, see above), others `/<v>`. If a color light is connected to a **dimmer** output, remove `rgb/` from its command. Please check the settings of one command after the first import.
 
 Manual setup:
 1. In the `Periphery` tree, right-click `Virtual Outputs` and select `Add Virtual Output`.
 2. Set the `Address` to `http://<host>:8080` (`<host>` = IP of the computer running this script).
 3. Add a `Virtual Output Command` for every light or group:
-   - `Command for ON`: `/lights/14/<v>` (for RGB outputs `/lights/14/rgb/<v>`, for Lumitech outputs `/lights/14/tunable/<v>`)
+   - `Command for ON`: `/lights/14/<v>` (for Lumitech and RGB outputs `/lights/14/rgb/<v>`)
    - `Command for OFF`: `/lights/14/0`
    - `HTTP method`: `GET`
    - Uncheck `Use as digital output`, so the value `<v>` is sent.
    - Set `Repetition` (e.g. `60` seconds). Loxone only repeats the `Command for ON`, not the value 0. This is fine: the script remembers the last value (also "off") and keeps the light in sync.
-4. Connect the virtual output command to the output (`AQ1`, `AQ2`, ...) of your lighting controller.
+4. Connect the virtual output command to the output (`AQ1`, `AQ2`, ...) of your lighting controller. For lights with color or color temperature set the output type to `Lumitech`.
 
 > [!TIP]
 > - For scenes with many lights use groups (rooms/zones): one group command switches all lights at once, while single light commands are sent at max. `LIGHT_RATE` per second (the first 10 go out at once, then 10 per second).
