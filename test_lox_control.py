@@ -45,9 +45,9 @@ class TestTemplate(unittest.TestCase):
 
 
 SENSORS = [
-    ("/sensors/12/1/", "Dimmer Bett Taste 1", False, "<v>"),
-    ("/sensors/57/battery/", "Flur Sensor Batterie", True, "<v> %"),
-    ("/sensors/57/", "Flur Sensor Bewegung", False, "<v>"),
+    ("/sensors/12/1/", "Dimmer Bett Taste 1", True, "<v>", (0, 1)),
+    ("/sensors/57/battery/", "Flur Sensor Batterie", True, "<v> %", (0, 100)),
+    ("/sensors/57/", "Flur Sensor Bewegung", False, "<v>", (0, 1)),
 ]
 
 
@@ -68,8 +68,12 @@ class TestSensorTemplate(unittest.TestCase):
                           "hue_event/sensors/57/\\v"])
 
     def test_digital_and_analog(self):
-        self.assertEqual([c.get("Analog") for c in self.cmds], ["false", "true", "false"])
+        self.assertEqual([c.get("Analog") for c in self.cmds], ["true", "true", "false"])
         self.assertEqual(self.cmds[1].get("Unit"), "<v> %")
+
+    def test_button_range_for_validation(self):
+        self.assertEqual((self.cmds[0].get("MinVal"), self.cmds[0].get("MaxVal"),
+                          self.cmds[0].get("DefVal")), ("0", "1", "0"))
 
 
 if __name__ == "__main__":

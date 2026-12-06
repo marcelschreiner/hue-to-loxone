@@ -404,9 +404,11 @@ def build_template(address: str, resources: dict[str, tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def describe_sensors(bridge) -> list[tuple[str, str, bool, str]]:
-    """(address after the prefix, title, analog, unit) of every sensor value
-    hue2lox sends via UDP, sorted by title (= by device)."""
+def describe_sensors(bridge) -> list[tuple[str, str, bool, str, tuple[int, int]]]:
+    """(address after the prefix, title, analog, unit, (min, max)) of every
+    sensor value hue2lox sends via UDP, sorted by title (= by device).
+    Buttons are analog with range 0-1: in Loxone set "Validierung" with a
+    timeout of 0.1 s and default value 0, a press then is a short pulse."""
     sensors = bridge.sensors
 
     def name(item):
@@ -414,32 +416,32 @@ def describe_sensors(bridge) -> list[tuple[str, str, bool, str]]:
         return device.metadata.name if device else item.id
 
     entries = [(f"{item.id_v1}/{item.metadata.control_id}/",
-                f"{name(item)} Taste {item.metadata.control_id}", False, "<v>")
+                f"{name(item)} Taste {item.metadata.control_id}", True, "<v>", (0, 1))
                for item in sensors.button if item.id_v1]
-    for controller, suffix, label, analog, unit in (
-            (sensors.motion, "/", "Bewegung", False, "<v>"),
-            (sensors.light_level, "/", "Helligkeit", True, "<v> lx"),
-            (sensors.temperature, "/", "Temperatur", True, "<v.1> °C"),
-            (sensors.device_power, "/battery/", "Batterie", True, "<v> %")):
-        entries += [(f"{item.id_v1}{suffix}", f"{name(item)} {label}", analog, unit)
+    for controller, suffix, label, analog, unit, value_range in (
+            (sensors.motion, "/", "Bewegung", False, "<v>", (0, 1)),
+            (sensors.light_level, "/", "Helligkeit", True, "<v> lx", (0, 200000)),
+            (sensors.temperature, "/", "Temperatur", True, "<v.1> °C", (-50, 100)),
+            (sensors.device_power, "/battery/", "Batterie", True, "<v> %", (0, 100))):
+        entries += [(f"{item.id_v1}{suffix}", f"{name(item)} {label}", analog, unit, value_range)
                     for item in controller if item.id_v1]
     return sorted(entries, key=lambda entry: entry[1].lower())
 
 
 def build_sensor_template(prefix: str, port: int, entries) -> str:
     """XML template for Loxone Config (Virtual UDP Input with one command per
-    sensor value). Buttons and motion are digital, the rest analog."""
+    sensor value). Motion is digital, the rest analog (see describe_sensors)."""
     lines = ['<?xml version="1.0" encoding="utf-8"?>',
              f'<VirtualInUdp Title="Hue2Lox Sensoren" Comment="Hue sensors via hue2lox" '
              f'Address="" Port="{int(port)}">',
              '\t<Info templateType="1" minVersion="16011106"/>']
-    for address, title, analog, unit in entries:
+    for address, title, analog, unit, (min_val, max_val) in entries:
         check = f"{prefix}{address}\\v"
         lines.append(
             f'\t<VirtualInUdpCmd Title={quoteattr(title)} Comment={quoteattr(address)} '
             f'Address="" Check={quoteattr(check)} Signed="true" '
             f'Analog="{str(analog).lower()}" SourceValLow="0" DestValLow="0" '
-            f'SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="-10000" '
-            f'MaxVal="200000" Unit={quoteattr(unit)} HintText=""/>')
+            f'SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="{min_val}" '
+            f'MaxVal="{max_val}" Unit={quoteattr(unit)} HintText=""/>')
     lines.append("</VirtualInUdp>")
     return "\n".join(lines) + "\n"
