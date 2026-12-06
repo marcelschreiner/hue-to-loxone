@@ -88,7 +88,7 @@ A ready-made image is published at `ghcr.io/marcelschreiner/hue-to-loxone` (for 
    docker compose logs -f
    ```
 
-The log shows all lights, groups and sensors with their id, followed by `HTTP: listening on port 8080`. Test the light control in a browser with `http://<host>:8080/lights/<id>/50` (dims the light to 50 %).
+The log shows all lights, groups and sensors with their id, followed by `HTTP: listening on port 8080, …`. Test the light control in a browser with `http://<host>:8080/lights/<id>/50` (dims the light to 50 %).
 
 ### Updates
 New images are only published for releases (tags like `v2.0.0`) and only if pylint and the unit tests passed, plain commits never change the image. `latest` is always the newest release. To stay on a major version use e.g. `:2` instead of `:latest`.
@@ -177,7 +177,7 @@ To integrate the Philips Hue events with your Loxone Miniserver, you need to con
 
 4. In the properties of the newly created Virtual UDP Input, set the `UDP Command` to for example `hue_event/sensors/42/\v`.
 
-> **Fast way for many sensors:** open `http://<host>:8080/loxone-sensors.xml` (needs `HTTP_PORT`). It downloads `VIU_Hue2Lox.xml`, a virtual UDP input template with one command for every button, motion, light level, temperature and battery value (UDP port and command recognition already set, buttons and motion as digital inputs). Import it in Loxone Config (`Periphery → Virtual Inputs`, then `Import Template`). Please check the settings of one command after the first import.
+> **Fast way for many sensors:** open `http://<host>:8080/loxone-sensors.xml` in a browser on the computer running Loxone Config (needs `HTTP_PORT`, like the [template for the lights](#setting-up-loxone-config) at `/loxone-lights.xml`). It downloads `VIU_Hue2Lox.xml`, a virtual UDP input template with one command for every button, motion, light level, temperature and battery value (UDP port and command recognition already set, buttons and motion as digital inputs). Import it in Loxone Config (`Periphery → Virtual Inputs`, then `Import Template`). Please check the settings of one command after the first import.
 <br/><br/>
 
 ## Controlling Hue Lights from Loxone
@@ -209,7 +209,7 @@ The answer is `200 OK` right away, the commands are sent to the bridge in the ba
 
 ### Setting up Loxone Config
 > [!TIP]
-> **Fast way for many lights:** open `http://<host>:8080/loxone-template.xml` in a browser on the computer running Loxone Config. It downloads `VO_Hue2Lox.xml`, a virtual output template with one command for every light and group of your bridge (address, URLs, GET, analog and repetition already set). Import it in Loxone Config (`Periphery → Virtual Outputs`, then `Import Template` in the ribbon) and connect the commands to your lighting controllers. Lights with color or color temperature get `/rgb/<v>` (for Lumitech outputs, see above), others `/<v>`. If a color light is connected to a **dimmer** output, remove `rgb/` from its command. Please check the settings of one command after the first import.
+> **Fast way for many lights:** open `http://<host>:8080/loxone-lights.xml` in a browser on the computer running Loxone Config. It downloads `VO_Hue2Lox.xml`, a virtual output template with one command for every light and group of your bridge (address, URLs, GET, analog and repetition already set). Import it in Loxone Config (`Periphery → Virtual Outputs`, then `Import Template` in the ribbon) and connect the commands to your lighting controllers. Lights with color or color temperature get `/rgb/<v>` (for Lumitech outputs, see above), others `/<v>`. If a color light is connected to a **dimmer** output, remove `rgb/` from its command. Please check the settings of one command after the first import.
 
 Manual setup:
 1. In the `Periphery` tree, right-click `Virtual Outputs` and select `Add Virtual Output`.

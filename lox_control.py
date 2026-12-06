@@ -151,7 +151,8 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         app = web.Application()
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{value}", self.handle)
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{type}/{value}", self.handle)
-        app.router.add_get("/loxone-template.xml", self.handle_template)
+        app.router.add_get("/loxone-lights.xml", self.handle_template)
+        app.router.add_get("/loxone-template.xml", self.handle_template)  # old name
         app.router.add_get("/loxone-sensors.xml", self.handle_sensor_template)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
@@ -160,7 +161,8 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         except OSError as exc:
             raise SystemExit(f"ERROR: cannot use HTTP port {port} ({exc.strerror}). "
                              "Another program uses it, set HTTP_PORT to a free port.") from exc
-        print(f"HTTP: listening on port {port}")
+        print(f"HTTP: listening on port {port}, Loxone Config templates: "
+              f"http://<host>:{port}/loxone-lights.xml and /loxone-sensors.xml")
 
     async def handle(self, request):
         """Answer at once, sending happens in the background."""
