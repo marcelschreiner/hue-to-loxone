@@ -141,6 +141,9 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         self._tasks = []
         self._unsubscribe = None
         self._sent: dict[str, float] = {}  # light id -> time of the last command
+        # UDP settings of hue2lox, used for the sensor template
+        self.udp_prefix = "hue_event"
+        self.udp_port = 1234
 
     # ---------------------------------------------------------------- HTTP --
     async def start_http(self, port: int):
@@ -149,6 +152,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{value}", self.handle)
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{type}/{value}", self.handle)
         app.router.add_get("/loxone-template.xml", self.handle_template)
+        app.router.add_get("/loxone-sensors.xml", self.handle_sensor_template)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         try:
@@ -187,6 +191,16 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         return web.Response(
             text=xml, content_type="application/xml",
             headers={"Content-Disposition": 'attachment; filename="VO_Hue2Lox.xml"'})
+
+    async def handle_sensor_template(self, _request):
+        """Loxone Config template (virtual UDP input) with all sensor values."""
+        if self.bridge is None:
+            return web.Response(status=503, text="not connected to the Hue bridge\n")
+        xml = build_sensor_template(self.udp_prefix, self.udp_port,
+                                    describe_sensors(self.bridge))
+        return web.Response(
+            text=xml, content_type="application/xml",
+            headers={"Content-Disposition": 'attachment; filename="VIU_Hue2Lox.xml"'})
 
     # ------------------------------------------------------ bridge binding --
     def attach(self, bridge):
@@ -385,4 +399,45 @@ def build_template(address: str, resources: dict[str, tuple[str, str]]) -> str:
             f'CmdOffMethod="GET" CmdOff={quoteattr(path + "/0")} CmdOffHTTP="" CmdOffPost="" '
             f'Analog="true" Repeat="60" RepeatRate="0"/>')
     lines.append("</VirtualOut>")
+    return "\n".join(lines) + "\n"
+
+
+def describe_sensors(bridge) -> list[tuple[str, str, bool, str]]:
+    """(address after the prefix, title, analog, unit) of every sensor value
+    hue2lox sends via UDP, sorted by title (= by device)."""
+    sensors = bridge.sensors
+
+    def name(item):
+        device = sensors.get_device(item.id)
+        return device.metadata.name if device else item.id
+
+    entries = [(f"{item.id_v1}/{item.metadata.control_id}/",
+                f"{name(item)} Taste {item.metadata.control_id}", False, "<v>")
+               for item in sensors.button if item.id_v1]
+    for controller, suffix, label, analog, unit in (
+            (sensors.motion, "/", "Bewegung", False, "<v>"),
+            (sensors.light_level, "/", "Helligkeit", True, "<v> lx"),
+            (sensors.temperature, "/", "Temperatur", True, "<v.1> °C"),
+            (sensors.device_power, "/battery/", "Batterie", True, "<v> %")):
+        entries += [(f"{item.id_v1}{suffix}", f"{name(item)} {label}", analog, unit)
+                    for item in controller if item.id_v1]
+    return sorted(entries, key=lambda entry: entry[1].lower())
+
+
+def build_sensor_template(prefix: str, port: int, entries) -> str:
+    """XML template for Loxone Config (Virtual UDP Input with one command per
+    sensor value). Buttons and motion are digital, the rest analog."""
+    lines = ['<?xml version="1.0" encoding="utf-8"?>',
+             f'<VirtualInUdp Title="Hue2Lox Sensoren" Comment="Hue sensors via hue2lox" '
+             f'Address="" Port="{int(port)}">',
+             '\t<Info templateType="1" minVersion="16011106"/>']
+    for address, title, analog, unit in entries:
+        check = f"{prefix}{address}\\v"
+        lines.append(
+            f'\t<VirtualInUdpCmd Title={quoteattr(title)} Comment={quoteattr(address)} '
+            f'Address="" Check={quoteattr(check)} Signed="true" '
+            f'Analog="{str(analog).lower()}" SourceValLow="0" DestValLow="0" '
+            f'SourceValHigh="100" DestValHigh="100" DefVal="0" MinVal="-10000" '
+            f'MaxVal="200000" Unit={quoteattr(unit)} HintText=""/>')
+    lines.append("</VirtualInUdp>")
     return "\n".join(lines) + "\n"

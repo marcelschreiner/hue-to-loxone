@@ -4,7 +4,7 @@
 import unittest
 import xml.etree.ElementTree as ET
 
-from lox_control import build_template
+from lox_control import build_sensor_template, build_template
 
 RESOURCES = {
     "/lights/14": ("Wohnzimmer Decke", "rgb+tunable"),
@@ -42,6 +42,34 @@ class TestTemplate(unittest.TestCase):
         self.assertEqual(cmd.get("Analog"), "true")
         self.assertEqual(cmd.get("CmdOnMethod"), "GET")
         self.assertEqual(self.cmds["/groups/3/0"].get("Title"), "Gruppe Wohnzimmer (groups/3)")
+
+
+SENSORS = [
+    ("/sensors/12/1/", "Dimmer Bett Taste 1", False, "<v>"),
+    ("/sensors/57/battery/", "Flur Sensor Batterie", True, "<v> %"),
+    ("/sensors/57/", "Flur Sensor Bewegung", False, "<v>"),
+]
+
+
+class TestSensorTemplate(unittest.TestCase):
+    """Virtual UDP input template for Loxone Config"""
+
+    def setUp(self):
+        self.root = ET.fromstring(build_sensor_template("hue_event", 7000, SENSORS).encode())
+        self.cmds = list(self.root.iter("VirtualInUdpCmd"))
+
+    def test_port_and_count(self):
+        self.assertEqual(self.root.get("Port"), "7000")
+        self.assertEqual(len(self.cmds), 3)
+
+    def test_check_with_prefix_and_value(self):
+        self.assertEqual([c.get("Check") for c in self.cmds],
+                         ["hue_event/sensors/12/1/\\v", "hue_event/sensors/57/battery/\\v",
+                          "hue_event/sensors/57/\\v"])
+
+    def test_digital_and_analog(self):
+        self.assertEqual([c.get("Analog") for c in self.cmds], ["false", "true", "false"])
+        self.assertEqual(self.cmds[1].get("Unit"), "<v> %")
 
 
 if __name__ == "__main__":

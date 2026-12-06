@@ -176,6 +176,8 @@ To integrate the Philips Hue events with your Loxone Miniserver, you need to con
 3. Right-click on the `Virtual Inputs` and select `Add Virtual UDP Input`.
 
 4. In the properties of the newly created Virtual UDP Input, set the `UDP Command` to for example `hue_event/sensors/42/\v`.
+
+> **Fast way for many sensors:** open `http://<host>:8080/loxone-sensors.xml` (needs `HTTP_PORT`). It downloads `VIU_Hue2Lox.xml`, a virtual UDP input template with one command for every button, motion, light level, temperature and battery value (UDP port and command recognition already set, buttons and motion as digital inputs). Import it in Loxone Config (`Periphery → Virtual Inputs`, then `Import Template`). Please check the settings of one command after the first import.
 <br/><br/>
 
 ## Controlling Hue Lights from Loxone
