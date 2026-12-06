@@ -1,0 +1,5 @@
+.git
+.github
+docs
+__pycache__
+test_*.py
