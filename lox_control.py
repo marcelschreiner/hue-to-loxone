@@ -5,6 +5,7 @@ Loxone sends e.g. GET /lights/14/50 or GET /groups/3/rgb/100050000.
 """
 
 import asyncio
+import math
 import time
 from xml.sax.saxutils import quoteattr
 from dataclasses import dataclass
@@ -16,6 +17,9 @@ from aiohue.v2.models.zigbee_connectivity import (  # pylint: disable=import-err
     ConnectivityServiceStatus)
 
 from lox_decode import Capabilities, Target, adapt, decode, matches, to_payload
+
+# Seconds (after the transition) until the bridge reports the new state of a light
+SETTLE_SECONDS = 3
 
 
 def light_caps(light) -> Capabilities:
@@ -136,6 +140,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         self.limiters = {"lights": RateLimiter(light_rate), "groups": RateLimiter(group_rate)}
         self._tasks = []
         self._unsubscribe = None
+        self._sent: dict[str, float] = {}  # light id -> time of the last command
 
     # ---------------------------------------------------------------- HTTP --
     async def start_http(self, port: int):
@@ -271,6 +276,19 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 print(f"ERROR: sending {path} failed: {exc!r}")
 
+    def _settling(self, light_ids) -> bool:
+        """True while one of the lights may still report an old state: the
+        bridge confirms a command only after a short delay. Comparing with the
+        old state then would wrongly skip e.g. "on" right after "off"."""
+        limit = time.monotonic() - self.transition_ms / 1000 - SETTLE_SECONDS
+        return any(self._sent.get(light_id, -math.inf) > limit for light_id in light_ids)
+
+    def _skip(self, path: str, reason: str):
+        """Log why a command that just came from Loxone is not sent."""
+        wanted = self.wanted.get(path)
+        if wanted and time.monotonic() - wanted.changed < 10:
+            print(f"SKIP: {path}: {reason}")
+
     def _plan(self, path: str, force: bool):
         """Return (resource type, id, target) to send, or None if nothing to do."""
         resolved = self.resolve(path)
@@ -282,18 +300,25 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
             light = self.bridge.lights.get(rid)
             owner = self._owner_of(light)
             if owner is None or (owner != path and not force):
-                return None  # a newer group command is responsible for this light
+                # a newer group command is responsible for this light
+                self._skip(path, f"{owner} was changed later and controls it")
+                return None
             target = adapt(self.wanted[owner].target, light_caps(light))
-            if not force and matches(target, light_state(light)):
+            if (not force and not self._settling([light.id])
+                    and matches(target, light_state(light))):
+                self._skip(path, "light already is in that state")
                 return None
             return rtype, rid, target
 
         members = self.group_lights(rid)
         target = adapt(self.wanted[path].target, group_caps(members))
-        in_sync = all(
+        in_sync = not self._settling(m.id for m in members) and all(
             matches(adapt(target, light_caps(m), convert=False), light_state(m))
             for m in members if self._owner_of(m) == path)
-        return None if in_sync and not force else (rtype, rid, target)
+        if in_sync and not force:
+            self._skip(path, "lights already are in that state")
+            return None
+        return rtype, rid, target
 
     async def _process(self, path: str, force: bool, limiter: RateLimiter):
         if self.bridge is None:
@@ -308,6 +333,10 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         payload = to_payload(target, self.transition_ms)
         await self.bridge.request("put", f"clip/v2/resource/{rtype}/{rid}", json=payload)
         print(f"SEND: {path} {payload}")
+        now = time.monotonic()
+        lights = [rid] if rtype == "light" else [m.id for m in self.group_lights(rid)]
+        for light_id in lights:
+            self._sent[light_id] = now
 
 
 def describe_resources(bridge) -> dict[str, tuple[str, str]]:
