@@ -97,7 +97,8 @@ def parse_event(event_type, item):
         elif item_type == "LIGHT":
             item_state = int(item.is_on)
         elif item_type == "DEVICE_POWER":
-            item_state = item.power_state.battery_level
+            # Own level: the battery shares the v1 id of the motion sensor/switch
+            item_state = f"battery/{item.power_state.battery_level}"
         else:
             return
 

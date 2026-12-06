@@ -47,7 +47,7 @@ The bridge is designed to parse the following events. (If you are missing an eve
 | `TEMPERATURE` | This event is triggered when the temperature changes on a Hue motion sensor. The state represents the current temperature as a float value. <br/><br/> Example: `hue_event/sensors/36/25.36` = 25.36°C|
 | `LIGHT` | This event is triggered when the state of a light changes. The state is `1` when the light is on and `0` when the light is off. Only sent if `SENSORS_AND_BUTTONS_ONLY = False`. <br/><br/> Example: `hue_event/lights/4/1`|
 | `GROUPED_LIGHT` | This event is triggered when the state of a light group changes. The state is `1` when the group is on and `0` when the group is off. Only sent if `SENSORS_AND_BUTTONS_ONLY = False`. <br/><br/> Example: `hue_event/groups/3/0`|
-| `DEVICE_POWER` | This event is triggered when the battery level of a Hue device changes. The state represents the current battery level. |
+| `DEVICE_POWER` | This event is triggered when the battery level of a Hue device changes. The state represents the current battery level in %. <br/><br/>The battery has the same v1 id as the motion sensor or switch of the device, so the `{item_state}` has a format of `battery/{battery_level}` (otherwise a battery level would look like motion). <br/><br/> Example: `hue_event/sensors/34/battery/86` = 86 %|
 
 Each event is sent to the Loxone Miniserver as a UDP packet in the format `{EVENT_PREFIX}/{item_type}/{item_id}/{item_state}` (default prefix: `hue_event`). Every Hue item has a unique id. If an item can have multiple different event types, then a unique id for every event type is generated.
 
