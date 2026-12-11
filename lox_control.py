@@ -21,6 +21,10 @@ from lox_decode import (Capabilities, Target, adapt, decode, merge, minimal_payl
 # Seconds (after the transition) until the bridge reports the new state of a light
 SETTLE_SECONDS = 3
 
+# Min. seconds between two commands to the same light or group (a slider then
+# makes ~3 commands per second instead of flooding the Zigbee network)
+SAME_LIGHT_GAP = 0.3
+
 
 def light_caps(light) -> Capabilities:
     """Read the capabilities of an aiohue Light."""
@@ -316,8 +320,8 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
                 print(f"ERROR: sending {path} failed: {exc!r}")
 
     def _ready_at(self, path: str) -> float:
-        """A light or group gets its next command only after the transition
-        of the last one is done (the newest value is sent then)."""
+        """A light or group gets its next command SAME_LIGHT_GAP after the last
+        one at the earliest (the newest value is sent then)."""
         return self._busy_until.get(path, 0.0)
 
     def _state_of(self, light) -> tuple[Target, bool]:
@@ -407,7 +411,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
 
     def _remember(self, path: str, after: dict, now: float):
         """Note the sent states and until when the lights are busy."""
-        done = now + self.transition_ms / 1000
+        done = now + SAME_LIGHT_GAP
         self._busy_until[path] = done
         for light_id, state in after.items():
             self._assumed[light_id] = (state, now)

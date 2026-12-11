@@ -157,8 +157,8 @@ Open the script and modify the following variables to match your setup. Every va
 | `MOTION_POLL_INTERVAL` | `60` | Seconds between polling all motion sensors. |
 | `HTTP_PORT` | `8080` | Port of the HTTP server for commands from Loxone. `0` turns light control off. |
 | `TRANSITION_MS` | `1000` | Transition time of light commands in milliseconds (same as `transitiontime 10` of the PicoC script). |
-| `LIGHT_RATE` | `15` | Max. Zigbee messages per second for light commands. Every changed attribute (on, brightness, color) is one message. Lower it if lights miss commands. |
-| `GROUP_RATE` | `1` | Max. group commands per second sent to the bridge. |
+| `ZIGBEE_MSG_MS` | `67` | Estimated airtime of one Zigbee message in ms (67 = 15 messages per second). Every changed attribute of a light command (on, brightness, color) is one message, the next command is sent when the messages before it are through. Raise it (e.g. `100`) if lights miss commands. |
+| `GROUP_INTERVAL_MS` | `1000` | Milliseconds between two group commands (Hue guideline: max. ~1 per second). |
 | `RESYNC_INTERVAL` | `60` | Seconds between comparing all lights with the values wanted by Loxone and correcting differences (e.g. a light switched in the Hue app or a lost command). `0` turns it off, then changes in the Hue app stay until Loxone sends a new value. |
 
 > [!TIP]
@@ -223,8 +223,8 @@ Manual setup:
 4. Connect the virtual output command to the output (`AQ1`, `AQ2`, ...) of your lighting controller. For lights with color or color temperature set the output type to `Lumitech`.
 
 > [!TIP]
-> - For scenes with many lights use groups (rooms/zones): one group command switches all lights at once, while single light commands are limited by `LIGHT_RATE` (Zigbee messages per second).
-> - How commands are sent: only the newest value per light waits in the queue (moving a slider does not fill it up), only what differs from the current state is sent (e.g. no "on" for a light that already is on, only "off" to switch off: 1 Zigbee message instead of up to 3), and a light gets its next command only after the transition of the last one is done. The log shows every command with its number of Zigbee messages and the time it waited: `SEND: /lights/14 {...}  (1 Zigbee msg, 0.4s in queue)`.
+> - For scenes with many lights use groups (rooms/zones): one group command switches all lights at once, while single light commands are paced by `ZIGBEE_MSG_MS` per Zigbee message.
+> - How commands are sent: only the newest value per light waits in the queue (moving a slider does not fill it up), only what differs from the current state is sent (e.g. no "on" for a light that already is on, only "off" to switch off: 1 Zigbee message instead of up to 3), and the same light gets at most one command every 0.3 s (a new command during a transition is fine, the light fades from where it is). The log shows every command with its number of Zigbee messages and the time it waited: `SEND: /lights/14 {...}  (1 Zigbee msg, 0.4s in queue)`.
 > - Set the power-on behavior of the lights in the Hue app to "last state" (`Settings → Lights → Power-on behavior`). After a power cut the light then comes back as before instead of bright white. The script also re-sends the wanted value as soon as the light is reachable again.
 > - The wanted values are only kept in memory. After restarting the script they are known again with the next repetition of the Loxone commands, except "off" (Loxone does not repeat 0): those lights are only corrected with the next change in Loxone.
 <br/><br/>

@@ -38,11 +38,12 @@ HTTP_PORT = 8080
 # Transition time of light commands in milliseconds
 TRANSITION_MS = 1000
 
-# Max. Zigbee messages per second for light commands (every attribute of a
-# command is one message: on, brightness, color) and max. group commands per
-# second (Hue guideline: ~1). Lower LIGHT_RATE if lights miss commands.
-LIGHT_RATE = 15.0
-GROUP_RATE = 1.0
+# Estimated airtime of one Zigbee message in milliseconds. Every attribute of
+# a light command (on, brightness, color) is one message, the next command is
+# sent when the messages before it are through. Raise it if lights miss commands.
+ZIGBEE_MSG_MS = 67
+# Milliseconds between two group commands (Hue guideline: max. ~1 per second)
+GROUP_INTERVAL_MS = 1000
 
 # Seconds between comparing all lights with the values wanted by Loxone and
 # correcting differences (e.g. changed in the Hue app, lost command). 0 = off
@@ -157,7 +158,8 @@ def refresh_names(bridge):
 
 async def main():
     """Main application, reconnects if the bridge is unreachable"""
-    control = LoxControl(TRANSITION_MS, LIGHT_RATE, GROUP_RATE, RESYNC_INTERVAL)
+    control = LoxControl(TRANSITION_MS, 1000 / max(ZIGBEE_MSG_MS, 1),
+                         1000 / max(GROUP_INTERVAL_MS, 1), RESYNC_INTERVAL)
     control.udp_prefix, control.udp_port = EVENT_PREFIX, LOXONE_UDP_PORT
     if HTTP_PORT:
         await control.start_http(HTTP_PORT)
