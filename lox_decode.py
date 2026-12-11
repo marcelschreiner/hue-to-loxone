@@ -262,3 +262,60 @@ def to_payload(target: Target, transition_ms: int) -> dict:
     if transition_ms > 0:
         payload["dynamics"] = {"duration": transition_ms}
     return payload
+
+
+ZIGBEE_KEYS = ("on", "dimming", "color", "color_temperature")
+
+
+def minimal_payload(target: Target, state: Target, transition_ms: int,
+                    full: bool = False, exact: bool = False) -> dict | None:
+    """Like to_payload, but only with the attributes that differ from `state`.
+
+    The bridge sends one Zigbee message per attribute (on, brightness, color),
+    so leaving out what already is right makes the Zigbee network faster and
+    more reliable. Example: "on" is not needed for a light that already is on.
+    Returns None if nothing has to be sent. full=True sends everything.
+    exact=True compares without tolerances (state is what was sent last, not
+    the rounded state reported by the bridge).
+    """
+    tolerance = 0.0 if exact else 1.0
+    if not target.on:
+        if not full and not state.on:
+            return None
+        payload = {"on": {"on": False}}
+    else:
+        payload = {}
+        if full or not state.on:
+            payload["on"] = {"on": True}
+        if target.brightness is not None and (
+                full or state.brightness is None
+                or abs(state.brightness - target.brightness) > BRIGHTNESS_TOLERANCE * tolerance):
+            payload["dimming"] = {"brightness": round(target.brightness, 2)}
+        if target.xy is not None:
+            if (full or state.xy is None
+                    or math.dist(state.xy, target.xy) > XY_TOLERANCE * tolerance):
+                payload["color"] = {"xy": {"x": target.xy[0], "y": target.xy[1]}}
+        elif target.mirek is not None:
+            if (full or state.mirek is None
+                    or abs(state.mirek - target.mirek) > MIREK_TOLERANCE * tolerance):
+                payload["color_temperature"] = {"mirek": target.mirek}
+        if not payload:
+            return None
+    if transition_ms > 0:
+        payload["dynamics"] = {"duration": transition_ms}
+    return payload
+
+
+def merge(target: Target, state: Target) -> Target:
+    """State of a light after sending `target`: fields left out of the target
+    (None) keep their value, e.g. a light switched off keeps its brightness."""
+    brightness = state.brightness if target.brightness is None else target.brightness
+    mirek, xy = target.mirek, target.xy
+    if mirek is None and xy is None:  # color unchanged
+        mirek, xy = state.mirek, state.xy
+    return Target(on=target.on, brightness=brightness, mirek=mirek, xy=xy)
+
+
+def zigbee_messages(payload: dict) -> int:
+    """Number of Zigbee messages the bridge sends for a payload."""
+    return max(1, sum(key in payload for key in ZIGBEE_KEYS))

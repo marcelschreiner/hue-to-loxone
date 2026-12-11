@@ -17,7 +17,7 @@ services:
       # EVENT_PREFIX: "hue_event"
       # SENSORS_AND_BUTTONS_ONLY: "true"
       # TRANSITION_MS: "1000"
-      # LIGHT_RATE: "10"
+      # LIGHT_RATE: "15"
       # GROUP_RATE: "1"
       # RESYNC_INTERVAL: "60"
       # MOTION_POLL_INTERVAL: "60"

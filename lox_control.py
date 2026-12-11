@@ -5,7 +5,6 @@ Loxone sends e.g. GET /lights/14/50 or GET /groups/3/rgb/100050000.
 """
 
 import asyncio
-import math
 import time
 from xml.sax.saxutils import quoteattr
 from dataclasses import dataclass
@@ -16,7 +15,8 @@ from aiohue.v2.models.resource import ResourceTypes  # pylint: disable=import-er
 from aiohue.v2.models.zigbee_connectivity import (  # pylint: disable=import-error
     ConnectivityServiceStatus)
 
-from lox_decode import Capabilities, Target, adapt, decode, matches, to_payload
+from lox_decode import (Capabilities, Target, adapt, decode, merge, minimal_payload,
+                        to_payload, zigbee_messages)
 
 # Seconds (after the transition) until the bridge reports the new state of a light
 SETTLE_SECONDS = 3
@@ -76,7 +76,8 @@ def parse_value(raw: str) -> int:
 
 
 class RateLimiter:  # pylint: disable=too-few-public-methods
-    """Token bucket: `rate` commands per second with bursts of up to `rate`."""
+    """Token bucket: `rate` units (commands or Zigbee messages) per second with
+    bursts of up to `rate`."""
 
     def __init__(self, rate: float):
         self.rate = max(rate, 0.01)
@@ -84,38 +85,56 @@ class RateLimiter:  # pylint: disable=too-few-public-methods
         self.tokens = self.capacity
         self.updated = time.monotonic()
 
-    async def acquire(self):
-        """Wait until a command may be sent."""
+    async def acquire(self, cost: int = 1):
+        """Wait until a command costing `cost` units may be sent."""
+        needed = min(cost, self.capacity)
         while True:
             now = time.monotonic()
             self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.rate)
             self.updated = now
-            if self.tokens >= 1:
-                self.tokens -= 1
+            if self.tokens >= needed:
+                self.tokens -= cost
                 return
-            await asyncio.sleep((1 - self.tokens) / self.rate)
+            await asyncio.sleep((needed - self.tokens) / self.rate)
 
 
 class SendQueue:
     """Ordered set of resource paths. A path waits only once (coalescing): the
-    value sent is always the newest wanted value at the time of sending."""
+    value sent is always the newest wanted value at the time of sending, so
+    e.g. moving a color slider never makes the queue longer than one entry
+    per light, older values are simply replaced."""
 
     def __init__(self):
-        self._pending = {}  # path -> force
+        self._pending = {}  # path -> (force, queued since)
         self._event = asyncio.Event()
+
+    def __len__(self):
+        return len(self._pending)
 
     def put(self, path: str, force: bool = False):
         """Queue a path (keeps its position if already queued)."""
-        self._pending[path] = self._pending.get(path, False) or force
+        old_force, since = self._pending.get(path, (False, time.monotonic()))
+        self._pending[path] = (old_force or force, since)
         self._event.set()
 
-    async def get(self) -> tuple[str, bool]:
-        """Wait for and return the oldest queued (path, force)."""
-        while not self._pending:
+    async def get(self, ready_at=lambda path: 0.0) -> tuple[str, bool, float]:
+        """Wait for and return the oldest queued (path, force, queued since)
+        whose ready_at(path) time (time.monotonic) has come. Paths that are not
+        ready yet (light still busy with its last command) keep their place."""
+        while True:
+            now = time.monotonic()
+            wait = None
+            for path in self._pending:
+                ready = ready_at(path)
+                if ready <= now:
+                    force, since = self._pending.pop(path)
+                    return path, force, since
+                wait = ready - now if wait is None else min(wait, ready - now)
             self._event.clear()
-            await self._event.wait()
-        path = next(iter(self._pending))
-        return path, self._pending.pop(path)
+            try:
+                await asyncio.wait_for(self._event.wait(), wait)
+            except TimeoutError:
+                pass
 
 
 @dataclass
@@ -140,7 +159,11 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         self.limiters = {"lights": RateLimiter(light_rate), "groups": RateLimiter(group_rate)}
         self._tasks = []
         self._unsubscribe = None
-        self._sent: dict[str, float] = {}  # light id -> time of the last command
+        # light id -> (state the light was sent to, time): the bridge reports
+        # the new state only after a short delay, until then this one counts
+        self._assumed: dict[str, tuple[Target, float]] = {}
+        # path -> time.monotonic() when its last command (transition) is done
+        self._busy_until: dict[str, float] = {}
         # UDP settings of hue2lox, used for the sensor template
         self.udp_prefix = "hue_event"
         self.udp_port = 1234
@@ -286,18 +309,25 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
     async def _worker(self, kind: str):
         queue, limiter = self.queues[kind], self.limiters[kind]
         while True:
-            path, force = await queue.get()
+            path, force, since = await queue.get(self._ready_at)
             try:
-                await self._process(path, force, limiter)
+                await self._process(path, force, since, limiter)
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 print(f"ERROR: sending {path} failed: {exc!r}")
 
-    def _settling(self, light_ids) -> bool:
-        """True while one of the lights may still report an old state: the
-        bridge confirms a command only after a short delay. Comparing with the
-        old state then would wrongly skip e.g. "on" right after "off"."""
+    def _ready_at(self, path: str) -> float:
+        """A light or group gets its next command only after the transition
+        of the last one is done (the newest value is sent then)."""
+        return self._busy_until.get(path, 0.0)
+
+    def _state_of(self, light) -> tuple[Target, bool]:
+        """(state to compare with, exact): what was sent last while the bridge
+        may still report the old state, else the state reported by the bridge."""
+        assumed = self._assumed.get(light.id)
         limit = time.monotonic() - self.transition_ms / 1000 - SETTLE_SECONDS
-        return any(self._sent.get(light_id, -math.inf) > limit for light_id in light_ids)
+        if assumed and assumed[1] > limit:
+            return assumed[0], True
+        return light_state(light), False
 
     def _skip(self, path: str, reason: str):
         """Log why a command that just came from Loxone is not sent."""
@@ -306,37 +336,54 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
             print(f"SKIP: {path}: {reason}")
 
     def _plan(self, path: str, force: bool):
-        """Return (resource type, id, target) to send, or None if nothing to do."""
+        """Return (resource type, id, payload, {light: state after sending}) or
+        None if nothing has to be sent. The payload only contains what differs
+        from the current state (every attribute is a Zigbee message)."""
         resolved = self.resolve(path)
         if resolved is None:
             print(f"WARN: unknown light/group {path}")
             return None
         rtype, rid = resolved
         if rtype == "light":
-            light = self.bridge.lights.get(rid)
-            owner = self._owner_of(light)
-            if owner is None or (owner != path and not force):
-                # a newer group command is responsible for this light
-                self._skip(path, f"{owner} was changed later and controls it")
-                return None
-            target = adapt(self.wanted[owner].target, light_caps(light))
-            if (not force and not self._settling([light.id])
-                    and matches(target, light_state(light))):
-                self._skip(path, "light already is in that state")
-                return None
-            return rtype, rid, target
+            return self._plan_light(path, rid, force)
+        return self._plan_group(path, rid, force)
 
+    def _plan_light(self, path: str, rid: str, force: bool):
+        """_plan for a single light."""
+        light = self.bridge.lights.get(rid)
+        owner = self._owner_of(light)
+        if owner is None or (owner != path and not force):
+            # a newer group command is responsible for this light
+            self._skip(path, f"{owner} was changed later and controls it")
+            return None
+        target = adapt(self.wanted[owner].target, light_caps(light))
+        state, exact = self._state_of(light)
+        payload = minimal_payload(target, state, self.transition_ms, force, exact)
+        if payload is None:
+            self._skip(path, "light already is in that state")
+            return None
+        return "light", rid, payload, {light.id: merge(target, state)}
+
+    def _plan_group(self, path: str, rid: str, force: bool):
+        """_plan for a group: send what at least one of its lights needs."""
         members = self.group_lights(rid)
         target = adapt(self.wanted[path].target, group_caps(members))
-        in_sync = not self._settling(m.id for m in members) and all(
-            matches(adapt(target, light_caps(m), convert=False), light_state(m))
-            for m in members if self._owner_of(m) == path)
-        if in_sync and not force:
+        keys, after = set(), {}
+        for member in members:
+            if self._owner_of(member) != path:
+                continue
+            member_target = adapt(target, light_caps(member), convert=False)
+            state, exact = self._state_of(member)
+            keys |= set(minimal_payload(member_target, state, 0, force, exact) or ())
+            after[member.id] = merge(member_target, state)
+        if not keys:
             self._skip(path, "lights already are in that state")
             return None
-        return rtype, rid, target
+        payload = {key: value for key, value in to_payload(target, self.transition_ms).items()
+                   if key in keys or key == "dynamics"}
+        return "grouped_light", rid, payload, after
 
-    async def _process(self, path: str, force: bool, limiter: RateLimiter):
+    async def _process(self, path: str, force: bool, since: float, limiter: RateLimiter):
         if self.bridge is None:
             return  # attach() queues everything again after reconnecting
         if path.startswith("/groups/") and path not in self.wanted:
@@ -344,15 +391,29 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         plan = self._plan(path, force)
         if plan is None:
             return
-        rtype, rid, target = plan
-        await limiter.acquire()
-        payload = to_payload(target, self.transition_ms)
+        # Lights: the limit counts Zigbee messages, groups: commands
+        cost = zigbee_messages(plan[2]) if plan[0] == "light" else 1
+        await limiter.acquire(cost)
+        # Plan again: Loxone may have sent a newer value while waiting
+        plan = self._plan(path, force) if self.bridge is not None else None
+        if plan is None:
+            return
+        rtype, rid, payload, after = plan
         await self.bridge.request("put", f"clip/v2/resource/{rtype}/{rid}", json=payload)
-        print(f"SEND: {path} {payload}")
         now = time.monotonic()
-        lights = [rid] if rtype == "light" else [m.id for m in self.group_lights(rid)]
-        for light_id in lights:
-            self._sent[light_id] = now
+        print(f"SEND: {path} {payload}  ({zigbee_messages(payload)} Zigbee msg, "
+              f"{now - since:.1f}s in queue)")
+        self._remember(path, after, now)
+
+    def _remember(self, path: str, after: dict, now: float):
+        """Note the sent states and until when the lights are busy."""
+        done = now + self.transition_ms / 1000
+        self._busy_until[path] = done
+        for light_id, state in after.items():
+            self._assumed[light_id] = (state, now)
+            light = self.bridge.lights.get(light_id)
+            if light is not None and light.id_v1 and light.id_v1 != path:
+                self._busy_until[light.id_v1] = max(done, self._busy_until.get(light.id_v1, 0))
 
 
 def describe_resources(bridge) -> dict[str, tuple[str, str]]:

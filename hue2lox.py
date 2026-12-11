@@ -38,8 +38,10 @@ HTTP_PORT = 8080
 # Transition time of light commands in milliseconds
 TRANSITION_MS = 1000
 
-# Max. commands per second sent to the bridge (Hue guideline: ~10 lights, ~1 group)
-LIGHT_RATE = 10.0
+# Max. Zigbee messages per second for light commands (every attribute of a
+# command is one message: on, brightness, color) and max. group commands per
+# second (Hue guideline: ~1). Lower LIGHT_RATE if lights miss commands.
+LIGHT_RATE = 15.0
 GROUP_RATE = 1.0
 
 # Seconds between comparing all lights with the values wanted by Loxone and

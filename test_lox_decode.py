@@ -4,7 +4,8 @@
 import unittest
 
 from lox_decode import (OFF, Capabilities, Target, adapt, decode, matches,
-                        mirek_to_xy, rgb_to_xy, to_payload, xy_to_mirek)
+                        merge, minimal_payload, mirek_to_xy, rgb_to_xy, to_payload,
+                        xy_to_mirek, zigbee_messages)
 
 GAMUT_C = ((0.6915, 0.3083), (0.17, 0.7), (0.1532, 0.0475))
 WHITE_AMBIANCE = Capabilities(color=False, mirek_min=153, mirek_max=454)
@@ -214,6 +215,53 @@ class TestPayload(unittest.TestCase):
     def test_ct(self):
         payload = to_payload(Target(on=True, mirek=370), 400)
         self.assertEqual(payload["color_temperature"], {"mirek": 370})
+
+
+ON_50_WARM = Target(on=True, brightness=50.0, mirek=370)
+
+
+class TestMinimalPayload(unittest.TestCase):
+    """Only send the attributes (Zigbee messages) that are needed"""
+
+    def test_nothing_if_state_matches(self):
+        self.assertIsNone(minimal_payload(ON_50_WARM, ON_50_WARM, 1000))
+        self.assertIsNone(minimal_payload(OFF, Target(on=False, brightness=80.0), 1000))
+
+    def test_no_on_for_light_that_is_on(self):
+        state = Target(on=True, brightness=20.0, mirek=370)
+        self.assertEqual(minimal_payload(ON_50_WARM, state, 1000),
+                         {"dimming": {"brightness": 50.0}, "dynamics": {"duration": 1000}})
+
+    def test_only_on_if_light_remembers_the_rest(self):
+        state = Target(on=False, brightness=50.0, mirek=370)
+        self.assertEqual(minimal_payload(ON_50_WARM, state, 0), {"on": {"on": True}})
+
+    def test_off_is_one_message(self):
+        payload = minimal_payload(OFF, ON_50_WARM, 1000)
+        self.assertEqual(payload, {"on": {"on": False}, "dynamics": {"duration": 1000}})
+        self.assertEqual(zigbee_messages(payload), 1)
+
+    def test_color_change_only(self):
+        target = Target(on=True, brightness=50.0, xy=(0.6, 0.3))
+        state = Target(on=True, brightness=50.0, xy=(0.3, 0.3))
+        self.assertEqual(minimal_payload(target, state, 0), {"color": {"xy": {"x": 0.6, "y": 0.3}}})
+
+    def test_full_sends_everything(self):
+        payload = minimal_payload(ON_50_WARM, ON_50_WARM, 1000, full=True)
+        self.assertEqual(payload, to_payload(ON_50_WARM, 1000))
+        self.assertEqual(zigbee_messages(payload), 3)
+
+    def test_exact_sends_small_changes(self):
+        state = Target(on=True, brightness=98.0)
+        target = Target(on=True, brightness=99.0)
+        self.assertIsNone(minimal_payload(target, state, 0))
+        self.assertEqual(minimal_payload(target, state, 0, exact=True),
+                         {"dimming": {"brightness": 99.0}})
+
+    def test_merge_keeps_what_was_not_sent(self):
+        self.assertEqual(merge(OFF, ON_50_WARM), Target(on=False, brightness=50.0, mirek=370))
+        color = merge(Target(on=True, xy=(0.6, 0.3)), ON_50_WARM)
+        self.assertEqual(color, Target(on=True, brightness=50.0, xy=(0.6, 0.3)))
 
 
 if __name__ == "__main__":

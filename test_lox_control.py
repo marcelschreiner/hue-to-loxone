@@ -1,10 +1,12 @@
 """Unit tests for the Loxone Config template (run with: python -m unittest -v)"""
 # pylint: disable=missing-function-docstring
 
+import asyncio
+import time
 import unittest
 import xml.etree.ElementTree as ET
 
-from lox_control import build_sensor_template, build_template
+from lox_control import RateLimiter, SendQueue, build_sensor_template, build_template
 
 RESOURCES = {
     "/lights/14": ("Wohnzimmer Decke", "rgb+tunable"),
@@ -74,6 +76,51 @@ class TestSensorTemplate(unittest.TestCase):
     def test_button_range_for_validation(self):
         self.assertEqual((self.cmds[0].get("MinVal"), self.cmds[0].get("MaxVal"),
                           self.cmds[0].get("DefVal")), ("0", "1", "0"))
+
+
+class TestSendQueue(unittest.TestCase):
+    """Coalescing queue that waits for busy lights"""
+
+    def test_newer_values_replace_older_ones(self):
+        async def run():
+            queue = SendQueue()
+            for path in ("/lights/1", "/lights/2", "/lights/1", "/lights/1"):
+                queue.put(path)
+            self.assertEqual(len(queue), 2)
+            first, second = await queue.get(), await queue.get()
+            return first[0], second[0], len(queue)
+        self.assertEqual(asyncio.run(run()), ("/lights/1", "/lights/2", 0))
+
+    def test_busy_light_keeps_its_place_but_others_go_first(self):
+        async def run():
+            queue = SendQueue()
+            busy = {"/lights/1": time.monotonic() + 0.2}
+            queue.put("/lights/1")
+            queue.put("/lights/2")
+            start = time.monotonic()
+            first = (await queue.get(lambda p: busy.get(p, 0)))[0]
+            second = (await queue.get(lambda p: busy.get(p, 0)))[0]
+            return first, second, time.monotonic() - start
+        first, second, took = asyncio.run(run())
+        self.assertEqual((first, second), ("/lights/2", "/lights/1"))
+        self.assertGreaterEqual(took, 0.18)
+
+
+class TestRateLimiter(unittest.TestCase):
+    """Token bucket counting Zigbee messages"""
+
+    def test_cost_counts(self):
+        async def run():
+            limiter = RateLimiter(10)
+            start = time.monotonic()
+            for _ in range(3):
+                await limiter.acquire(3)  # 9 of 10 messages: no wait
+            quick = time.monotonic() - start
+            await limiter.acquire(3)  # needs 2 more messages = 0.2 s
+            return quick, time.monotonic() - start
+        quick, total = asyncio.run(run())
+        self.assertLess(quick, 0.05)
+        self.assertGreaterEqual(total, 0.18)
 
 
 if __name__ == "__main__":
