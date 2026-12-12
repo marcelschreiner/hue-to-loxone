@@ -15,8 +15,8 @@ from aiohue.v2.models.resource import ResourceTypes  # pylint: disable=import-er
 from aiohue.v2.models.zigbee_connectivity import (  # pylint: disable=import-error
     ConnectivityServiceStatus)
 
-from lox_decode import (Capabilities, Target, adapt, decode, merge, minimal_payload,
-                        to_payload, zigbee_messages)
+from lox_decode import (ZIGBEE_KEYS, Capabilities, Target, adapt, changed_keys, decode,
+                        merge, minimal_payload, to_payload, zigbee_messages)
 
 # Seconds (after the transition) until the bridge reports the new state of a light
 SETTLE_SECONDS = 3
@@ -137,7 +137,7 @@ class SendQueue:
             self._event.clear()
             try:
                 await asyncio.wait_for(self._event.wait(), wait)
-            except TimeoutError:
+            except asyncio.TimeoutError:  # not the builtin TimeoutError before 3.11
                 pass
 
 
@@ -146,21 +146,22 @@ class Wanted:
     """Last value Loxone wants for a light or group."""
 
     target: Target
-    value: int
     changed: float  # time.monotonic() of the last change
 
 
 class LoxControl:  # pylint: disable=too-many-instance-attributes
     """Receives commands from Loxone and keeps the Hue lights in sync."""
 
-    def __init__(self, transition_ms=1000, light_rate=10.0, group_rate=1.0,
-                 resync_interval=60):
+    def __init__(self, transition_ms=1000, zigbee_msg_ms=67, group_interval_ms=1000,
+                 resync_interval=60, udp=("hue_event", 1234)):
         self.transition_ms = transition_ms
         self.resync_interval = resync_interval
         self.bridge = None
         self.wanted: dict[str, Wanted] = {}  # "/lights/14" -> Wanted
         self.queues = {"lights": SendQueue(), "groups": SendQueue()}
-        self.limiters = {"lights": RateLimiter(light_rate), "groups": RateLimiter(group_rate)}
+        # Lights: Zigbee messages per second, groups: commands per second
+        self.limiters = {"lights": RateLimiter(1000 / max(zigbee_msg_ms, 1)),
+                         "groups": RateLimiter(1000 / max(group_interval_ms, 1))}
         self._tasks = []
         self._unsubscribe = None
         # light id -> (state the light was sent to, time): the bridge reports
@@ -168,9 +169,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         self._assumed: dict[str, tuple[Target, float]] = {}
         # path -> time.monotonic() when its last command (transition) is done
         self._busy_until: dict[str, float] = {}
-        # UDP settings of hue2lox, used for the sensor template
-        self.udp_prefix = "hue_event"
-        self.udp_port = 1234
+        self.udp = udp  # (prefix, port) of the UDP events, for the sensor template
 
     # ---------------------------------------------------------------- HTTP --
     async def start_http(self, port: int):
@@ -178,9 +177,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
         app = web.Application()
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{value}", self.handle)
         app.router.add_get(r"/{kind:lights|groups}/{id:\d+}/{type}/{value}", self.handle)
-        app.router.add_get("/loxone-lights.xml", self.handle_template)
-        app.router.add_get("/loxone-template.xml", self.handle_template)  # old name
-        app.router.add_get("/loxone-sensors.xml", self.handle_sensor_template)
+        app.router.add_get("/loxone-{kind:lights|sensors}.xml", self.handle_template)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         try:
@@ -207,29 +204,25 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
 
         old = self.wanted.get(path)
         if old is None or old.target != target:
-            self.wanted[path] = Wanted(target, value, time.monotonic())
+            self.wanted[path] = Wanted(target, time.monotonic())
             print(f"CMD: {path} = {value}")
         self.queues[info["kind"]].put(path)
         return web.Response(text="OK\n")
 
     async def handle_template(self, request):
-        """Loxone Config template (virtual output) with all lights and groups."""
+        """Loxone Config template: virtual output with all lights and groups or
+        virtual UDP input with all sensor values."""
         if self.bridge is None:
             return web.Response(status=503, text="not connected to the Hue bridge\n")
-        xml = build_template(f"http://{request.host}", describe_resources(self.bridge))
+        if request.match_info["kind"] == "lights":
+            xml = build_template(f"http://{request.host}", describe_resources(self.bridge))
+            filename = "VO_Hue2Lox.xml"
+        else:
+            xml = build_sensor_template(*self.udp, describe_sensors(self.bridge))
+            filename = "VIU_Hue2Lox.xml"
         return web.Response(
             text=xml, content_type="application/xml",
-            headers={"Content-Disposition": 'attachment; filename="VO_Hue2Lox.xml"'})
-
-    async def handle_sensor_template(self, _request):
-        """Loxone Config template (virtual UDP input) with all sensor values."""
-        if self.bridge is None:
-            return web.Response(status=503, text="not connected to the Hue bridge\n")
-        xml = build_sensor_template(self.udp_prefix, self.udp_port,
-                                    describe_sensors(self.bridge))
-        return web.Response(
-            text=xml, content_type="application/xml",
-            headers={"Content-Disposition": 'attachment; filename="VIU_Hue2Lox.xml"'})
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
     # ------------------------------------------------------ bridge binding --
     def attach(self, bridge):
@@ -288,13 +281,6 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
                     break
         return ("grouped_light", grouped.id) if grouped else None
 
-    def group_lights(self, grouped_id: str) -> list:
-        """Lights of a grouped_light (all lights for group 0 / bridge home)."""
-        grouped = self.bridge.groups.grouped_light.get(grouped_id)
-        if grouped is not None and grouped.owner.rtype == ResourceTypes.BRIDGE_HOME:
-            return list(self.bridge.lights)
-        return self.bridge.groups.grouped_light.get_lights(grouped_id)
-
     def _owner_of(self, light) -> str | None:
         """Path whose wanted value applies to the light: the light itself or one
         of its groups, whichever was changed last."""
@@ -305,7 +291,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
             if not path.startswith("/groups/") or wanted.changed <= best_time:
                 continue
             resolved = self.resolve(path)
-            if resolved and any(m.id == light.id for m in self.group_lights(resolved[1])):
+            if resolved and any(m.id == light.id for m in group_lights(self.bridge, resolved[1])):
                 best, best_time = path, wanted.changed
         return best
 
@@ -370,7 +356,7 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
 
     def _plan_group(self, path: str, rid: str, force: bool):
         """_plan for a group: send what at least one of its lights needs."""
-        members = self.group_lights(rid)
+        members = group_lights(self.bridge, rid)
         target = adapt(self.wanted[path].target, group_caps(members))
         keys, after = set(), {}
         for member in members:
@@ -378,14 +364,12 @@ class LoxControl:  # pylint: disable=too-many-instance-attributes
                 continue
             member_target = adapt(target, light_caps(member), convert=False)
             state, exact = self._state_of(member)
-            keys |= set(minimal_payload(member_target, state, 0, force, exact) or ())
+            keys |= set(ZIGBEE_KEYS) if force else changed_keys(member_target, state, exact)
             after[member.id] = merge(member_target, state)
         if not keys:
             self._skip(path, "lights already are in that state")
             return None
-        payload = {key: value for key, value in to_payload(target, self.transition_ms).items()
-                   if key in keys or key == "dynamics"}
-        return "grouped_light", rid, payload, after
+        return "grouped_light", rid, to_payload(target, self.transition_ms, keys), after
 
     async def _process(self, path: str, force: bool, since: float, limiter: RateLimiter):
         if self.bridge is None:
@@ -431,13 +415,20 @@ def describe_resources(bridge) -> dict[str, tuple[str, str]]:
         if not grouped.id_v1:
             continue
         if grouped.owner.rtype == ResourceTypes.BRIDGE_HOME:
-            name, lights = "All lights", list(bridge.lights)
+            name = "All lights"
         else:
             zone = controller.get_zone(grouped.id)
             name = zone.metadata.name if zone else grouped.id_v1
-            lights = controller.get_lights(grouped.id)
-        result[grouped.id_v1] = (name, group_caps(lights).describe())
+        result[grouped.id_v1] = (name, group_caps(group_lights(bridge, grouped.id)).describe())
     return result
+
+
+def group_lights(bridge, grouped_id: str) -> list:
+    """Lights of a grouped_light (all lights for group 0 / bridge home)."""
+    grouped = bridge.groups.grouped_light.get(grouped_id)
+    if grouped is not None and grouped.owner.rtype == ResourceTypes.BRIDGE_HOME:
+        return list(bridge.lights)
+    return bridge.groups.grouped_light.get_lights(grouped_id)
 
 
 def sort_key(path: str):

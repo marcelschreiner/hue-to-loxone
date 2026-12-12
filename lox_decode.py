@@ -230,27 +230,9 @@ def adapt(target: Target, caps: Capabilities, convert: bool = True) -> Target:
     return replace(target, brightness=brightness, mirek=mirek, xy=xy)
 
 
-def matches(target: Target, state: Target) -> bool:
-    """True if `state` (reported by the bridge) already fulfills `target`."""
-    if not target.on:
-        return not state.on
-    if not state.on:
-        return False
-    if target.brightness is not None:
-        if (state.brightness is None
-                or abs(state.brightness - target.brightness) > BRIGHTNESS_TOLERANCE):
-            return False
-    if target.mirek is not None:
-        if state.mirek is None or abs(state.mirek - target.mirek) > MIREK_TOLERANCE:
-            return False
-    if target.xy is not None:
-        if state.xy is None or math.dist(state.xy, target.xy) > XY_TOLERANCE:
-            return False
-    return True
-
-
-def to_payload(target: Target, transition_ms: int) -> dict:
-    """Build the JSON body for a Hue API v2 PUT on light / grouped_light."""
+def to_payload(target: Target, transition_ms: int, keys=None) -> dict:
+    """Build the JSON body for a Hue API v2 PUT on light / grouped_light.
+    keys: only these Zigbee attributes (see ZIGBEE_KEYS), default all."""
     payload = {"on": {"on": target.on}}
     if target.on:
         if target.brightness is not None:
@@ -259,6 +241,8 @@ def to_payload(target: Target, transition_ms: int) -> dict:
             payload["color"] = {"xy": {"x": target.xy[0], "y": target.xy[1]}}
         elif target.mirek is not None:
             payload["color_temperature"] = {"mirek": target.mirek}
+    if keys is not None:
+        payload = {key: value for key, value in payload.items() if key in keys}
     if transition_ms > 0:
         payload["dynamics"] = {"duration": transition_ms}
     return payload
@@ -267,43 +251,37 @@ def to_payload(target: Target, transition_ms: int) -> dict:
 ZIGBEE_KEYS = ("on", "dimming", "color", "color_temperature")
 
 
+def changed_keys(target: Target, state: Target, exact: bool = False) -> set[str]:
+    """Attributes of to_payload(target) that `state` does not fulfil yet (empty
+    set: the light already is in the wanted state). exact=True compares without
+    tolerances (state is what was sent last, not the rounded bridge state)."""
+    scale = 0.0 if exact else 1.0
+
+    def differs(wanted, current, tolerance, distance=lambda a, b: abs(a - b)):
+        return wanted is not None and (
+            current is None or distance(current, wanted) > tolerance * scale)
+
+    if not target.on:
+        return {"on"} if state.on else set()
+    keys = set() if state.on else {"on"}
+    if differs(target.brightness, state.brightness, BRIGHTNESS_TOLERANCE):
+        keys.add("dimming")
+    if target.xy is not None:
+        if differs(target.xy, state.xy, XY_TOLERANCE, math.dist):
+            keys.add("color")
+    elif differs(target.mirek, state.mirek, MIREK_TOLERANCE):
+        keys.add("color_temperature")
+    return keys
+
+
 def minimal_payload(target: Target, state: Target, transition_ms: int,
                     full: bool = False, exact: bool = False) -> dict | None:
-    """Like to_payload, but only with the attributes that differ from `state`.
-
-    The bridge sends one Zigbee message per attribute (on, brightness, color),
-    so leaving out what already is right makes the Zigbee network faster and
-    more reliable. Example: "on" is not needed for a light that already is on.
-    Returns None if nothing has to be sent. full=True sends everything.
-    exact=True compares without tolerances (state is what was sent last, not
-    the rounded state reported by the bridge).
-    """
-    tolerance = 0.0 if exact else 1.0
-    if not target.on:
-        if not full and not state.on:
-            return None
-        payload = {"on": {"on": False}}
-    else:
-        payload = {}
-        if full or not state.on:
-            payload["on"] = {"on": True}
-        if target.brightness is not None and (
-                full or state.brightness is None
-                or abs(state.brightness - target.brightness) > BRIGHTNESS_TOLERANCE * tolerance):
-            payload["dimming"] = {"brightness": round(target.brightness, 2)}
-        if target.xy is not None:
-            if (full or state.xy is None
-                    or math.dist(state.xy, target.xy) > XY_TOLERANCE * tolerance):
-                payload["color"] = {"xy": {"x": target.xy[0], "y": target.xy[1]}}
-        elif target.mirek is not None:
-            if (full or state.mirek is None
-                    or abs(state.mirek - target.mirek) > MIREK_TOLERANCE * tolerance):
-                payload["color_temperature"] = {"mirek": target.mirek}
-        if not payload:
-            return None
-    if transition_ms > 0:
-        payload["dynamics"] = {"duration": transition_ms}
-    return payload
+    """to_payload with only the attributes that differ from `state`, None if
+    nothing has to be sent. The bridge sends one Zigbee message per attribute,
+    so leaving out what already is right (e.g. "on" for a light that is on)
+    makes the Zigbee network faster and more reliable. full=True sends all."""
+    keys = set(ZIGBEE_KEYS) if full else changed_keys(target, state, exact)
+    return to_payload(target, transition_ms, keys) if keys else None
 
 
 def merge(target: Target, state: Target) -> Target:

@@ -158,9 +158,8 @@ def refresh_names(bridge):
 
 async def main():
     """Main application, reconnects if the bridge is unreachable"""
-    control = LoxControl(TRANSITION_MS, 1000 / max(ZIGBEE_MSG_MS, 1),
-                         1000 / max(GROUP_INTERVAL_MS, 1), RESYNC_INTERVAL)
-    control.udp_prefix, control.udp_port = EVENT_PREFIX, LOXONE_UDP_PORT
+    control = LoxControl(TRANSITION_MS, ZIGBEE_MSG_MS, GROUP_INTERVAL_MS, RESYNC_INTERVAL,
+                         (EVENT_PREFIX, LOXONE_UDP_PORT))
     if HTTP_PORT:
         await control.start_http(HTTP_PORT)
     while True:

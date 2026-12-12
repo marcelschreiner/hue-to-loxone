@@ -3,7 +3,7 @@
 
 import unittest
 
-from lox_decode import (OFF, Capabilities, Target, adapt, decode, matches,
+from lox_decode import (OFF, Capabilities, Target, adapt, changed_keys, decode,
                         merge, minimal_payload, mirek_to_xy, rgb_to_xy, to_payload,
                         xy_to_mirek, zigbee_messages)
 
@@ -176,6 +176,10 @@ class TestConversions(unittest.TestCase):
             self.assertAlmostEqual(xy_to_mirek(*mirek_to_xy(mirek)), mirek, delta=8)
 
 
+def matches(target, state):
+    return not changed_keys(target, state)
+
+
 class TestMatches(unittest.TestCase):
     """Is a light already in the wanted state?"""
 
@@ -200,6 +204,16 @@ class TestMatches(unittest.TestCase):
         self.assertTrue(matches(target, Target(on=True, mirek=303)))
 
 
+class TestChangedKeys(unittest.TestCase):
+    """Which attributes (Zigbee messages) are needed"""
+
+    def test_keys(self):
+        state = Target(on=False, brightness=20.0, mirek=370)
+        self.assertEqual(changed_keys(Target(on=True, brightness=50.0, mirek=370), state),
+                         {"on", "dimming"})
+        self.assertEqual(changed_keys(Target(on=True, xy=(0.6, 0.3)), state), {"on", "color"})
+
+
 class TestPayload(unittest.TestCase):
     """Hue API v2 request bodies"""
 
@@ -215,6 +229,10 @@ class TestPayload(unittest.TestCase):
     def test_ct(self):
         payload = to_payload(Target(on=True, mirek=370), 400)
         self.assertEqual(payload["color_temperature"], {"mirek": 370})
+
+    def test_only_keys(self):
+        payload = to_payload(Target(on=True, brightness=50.0, mirek=370), 400, {"dimming"})
+        self.assertEqual(payload, {"dimming": {"brightness": 50.0}, "dynamics": {"duration": 400}})
 
 
 ON_50_WARM = Target(on=True, brightness=50.0, mirek=370)

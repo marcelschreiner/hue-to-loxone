@@ -107,7 +107,7 @@ The container is only restarted if there is a new image.
 To run your own changes, clone the repository, replace `image: ...` with `build: .` in `docker-compose.yml` and start it with `docker compose up -d --build`.
 
 ## Getting Started without Docker
-This guide assumes that you have git and python 3 installed on your system. If true, continue with these steps:
+This guide assumes that you have git and python 3.10 (or newer) installed on your system. If true, continue with these steps:
 
 1. Clone this repository.
    ```shell
